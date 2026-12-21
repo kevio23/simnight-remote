@@ -97,3 +97,18 @@ def test_rig_window_state():
     _, drv = demo_driver(200)
     u = drv.ui_state()
     assert u["connected"] and u["setup_ok"] is True and u["last"] is not None
+
+
+def test_window_picks_their_head_to_head():
+    pytest.importorskip("tkinter")
+    from types import SimpleNamespace
+    from simnight_remote.window import RigWindow
+    a = {"track_id": 1, "drivers": [{"name": "Kev"}, {"name": "Ash"}]}
+    b = {"track_id": 2, "drivers": [{"name": "Kev"}, {"name": "Sam"}]}
+    c = {"track_id": 2, "drivers": [{"name": "Jess"}, {"name": "Ash"}]}
+    fake = SimpleNamespace(me="Jess", sender=SimpleNamespace(board={"snapshot": {"h2h": [a, b, c]}}))
+    assert RigWindow.pick_h2h(fake, {"track_id": 2}) is c
+    assert RigWindow.pick_h2h(fake, {"track_id": 1}) is a
+    assert RigWindow.pick_h2h(fake, {"track_id": 9}) is c
+    fake.sender.board = {}
+    assert RigWindow.pick_h2h(fake, {"track_id": 1}) is None
