@@ -146,6 +146,7 @@ class Driver:
         ok, why = setups.check(s.get("setup"))
         return {"connected": True, "on_track": bool(snap.get("IsOnTrack")),
                 "track": s.get("track_name") or "", "config": s.get("track_config") or "",
+                "track_id": s.get("track_id"),
                 "car": s.get("car_name") or "", "lap_time": cur, "delta": delta,
                 "last": self.last_lap, "best": self.best_lap,
                 "speed": round((snap.get("Speed") or 0) * 3.6), "gear": snap.get("Gear"),

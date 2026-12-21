@@ -5,6 +5,7 @@ it only shows what the app already has, refreshing a few times a second.
 
     F11  full screen on the monitor the window is on      Esc  leave full screen
     T    switch the board between Tonight and All time
+    H    switch between the leaderboard and head to head
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ class RigWindow:
         self.drv, self.sender, self.me, self.stop = drv, sender, me_name, stop
         self.load_config, self.save_config = load_config, save_config
         self.period = "night"
+        self.view = "board"
         self.root = tk.Tk()
         self.root.title("SimNight Remote")
         self.root.configure(bg=BG)
@@ -41,6 +43,8 @@ class RigWindow:
         self.root.bind("<Escape>", lambda e: self.root.attributes("-fullscreen", False))
         self.root.bind("<t>", lambda e: self.toggle_period())
         self.root.bind("<T>", lambda e: self.toggle_period())
+        self.root.bind("<h>", lambda e: self.toggle_view())
+        self.root.bind("<H>", lambda e: self.toggle_view())
         self.root.bind("<Configure>", self._resized)
         self.fonts = {}
         self._build()
@@ -67,6 +71,7 @@ class RigWindow:
 
         body = tk.Frame(r, bg=BG)
         body.pack(fill="both", expand=True, padx=16, pady=8)
+        self.body = body
         body.columnconfigure(0, weight=5, uniform="c")
         body.columnconfigure(1, weight=6, uniform="c")
         body.rowconfigure(0, weight=1)
@@ -111,8 +116,14 @@ class RigWindow:
                                     font=self._font("btn", 11), padx=10)
         self.period_btn._font_name = "btn"
         self.period_btn.pack(side="right")
+        self.view_btn = tk.Button(head, text="HEAD TO HEAD  (H)", command=self.toggle_view, bg=BG, fg=ACCENT,
+                                  activebackground=LINE, activeforeground=ACCENT, relief="flat",
+                                  font=self._font("btn", 11), padx=10)
+        self.view_btn._font_name = "btn"
+        self.view_btn.pack(side="right", padx=(0, 8))
         table = tk.Frame(right, bg=PANEL)
         table.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+        self.table = table
         table.columnconfigure(1, weight=1)
         self.rows = []
         for i in range(ROWS):
@@ -124,6 +135,44 @@ class RigWindow:
             self.rows.append(cells)
         self.board_note = self._label(right, "small", 12, DIM, "normal", wraplength=700, justify="left")
         self.board_note.pack(anchor="w", padx=16, pady=(0, 12))
+        self._build_h2h(right)
+
+    H2H_ROWS = (("best", "BEST TONIGHT"), ("gap", "GAP"), ("last", "LAST LAP"), ("avg", "CLEAN AVG"),
+                ("spread", "SPREAD"), ("clean", "CLEAN LAPS"), ("pb", "ALL-TIME PB"),
+                ("s0", "SECTOR 1"), ("s1", "SECTOR 2"), ("s2", "SECTOR 3"))
+
+    def _build_h2h(self, right):
+        """Head to head: up to four drivers side by side, then where the time is."""
+        f = tk.Frame(right, bg=PANEL)
+        self.h2h_frame = f
+        cols = tk.Frame(f, bg=PANEL)
+        cols.pack(fill="x", padx=16)
+        self.h2h_grid = cols
+        self.h2h_cols = []
+        for i in range(4):
+            cols.columnconfigure(i, weight=1, uniform="h")
+            c = tk.Frame(cols, bg=BG, highlightbackground=LINE, highlightthickness=1)
+            c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0))
+            bar = tk.Frame(c, bg=DIM, height=5)
+            bar.pack(fill="x")
+            name = self._label(c, "mid", 15, TEXT, anchor="w")
+            name.pack(fill="x", padx=8, pady=(6, 0))
+            where = self._label(c, "cap", 10, DIM, anchor="w")
+            where.pack(fill="x", padx=8)
+            grid = tk.Frame(c, bg=BG)
+            grid.pack(fill="x", padx=8, pady=(4, 8))
+            grid.columnconfigure(1, weight=1)
+            vals = {}
+            for j, (k, cap) in enumerate(self.H2H_ROWS):
+                a = self._label(grid, "cap", 10, DIM, anchor="w")
+                a.config(text=cap)
+                a.grid(row=j, column=0, sticky="w")
+                v = self._label(grid, "rowsm", 13, TEXT, anchor="e")
+                v.grid(row=j, column=1, sticky="e")
+                vals[k] = v
+            self.h2h_cols.append({"frame": c, "bar": bar, "name": name, "where": where, "vals": vals})
+        self.h2h_text = self._label(f, "small", 12, DIM, "normal", wraplength=900, justify="left", anchor="w")
+        self.h2h_text.pack(fill="x", padx=16, pady=(10, 12))
 
     def _resized(self, event):
         if event.widget is not self.root:
@@ -144,6 +193,24 @@ class RigWindow:
             self._rescale(c, scale)
 
     # ---------------------------------------------------------- updates
+    def toggle_view(self):
+        self.view = "h2h" if self.view == "board" else "board"
+        if self.view == "h2h":
+            self.period_btn.pack_forget()
+            self.table.pack_forget()
+            self.board_note.pack_forget()
+            self.h2h_frame.pack(fill="both", expand=True, pady=(0, 4))
+            self.body.columnconfigure(0, weight=3, uniform="c")
+            self.body.columnconfigure(1, weight=8, uniform="c")
+        else:
+            self.h2h_frame.pack_forget()
+            self.period_btn.pack(side="right", before=self.view_btn)
+            self.table.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+            self.board_note.pack(anchor="w", padx=16, pady=(0, 12))
+            self.body.columnconfigure(0, weight=5, uniform="c")
+            self.body.columnconfigure(1, weight=6, uniform="c")
+        self.refresh(once=True)
+
     def toggle_period(self):
         self.period = "all" if self.period == "night" else "night"
         self.refresh(once=True)
@@ -151,7 +218,10 @@ class RigWindow:
     def refresh(self, once=False):
         try:
             self._live(self.drv.ui)
-            self._board(self.drv.ui)
+            if self.view == "h2h":
+                self._h2h(self.drv.ui)
+            else:
+                self._board(self.drv.ui)
         except Exception as e:          # never let a display hiccup stop the app
             self.status.config(text=f"display error: {type(e).__name__}")
         if self.stop.is_set():
@@ -197,6 +267,7 @@ class RigWindow:
         self.logbox.config(text="\n".join(list(self.sender.log)[:4]))
 
     def _board(self, u):
+        self.view_btn.config(text="HEAD TO HEAD  (H)")
         self.period_btn.config(text="TONIGHT  (T)" if self.period == "night" else "ALL TIME  (T)")
         data = self.sender.board or {}
         snap = data.get("snapshot") or {}
@@ -233,6 +304,65 @@ class RigWindow:
             cells[2].config(text=str(r.get("time", "")), fg=PURPLE if i == 0 else colour)
             gap = r.get("gap")
             cells[3].config(text="" if gap is None else f"+{gap:.3f}")
+
+    def pick_h2h(self, u):
+        """The head to head for this driver's track, from the host's snapshot."""
+        snap = (self.sender.board or {}).get("snapshot") or {}
+        lst = [h for h in snap.get("h2h") or [] if isinstance(h, dict) and h.get("drivers")]
+        tid = u.get("track_id")
+        mine = lambda h: any(d.get("name") == self.me for d in h["drivers"])
+        for test in (lambda h: h.get("track_id") == tid and mine(h), lambda h: h.get("track_id") == tid,
+                     lambda h: mine(h), lambda h: True):
+            for h in lst:
+                if test(h):
+                    return h
+        return None
+
+    def _h2h(self, u):
+        self.view_btn.config(text="LEADERBOARD  (H)")
+        h = self.pick_h2h(u)
+        if not h:
+            self.board_title.config(text="HEAD TO HEAD")
+            for c in self.h2h_cols:
+                c["frame"].grid_remove()
+            self.h2h_text.config(text="Head to head appears when two or more drivers are on the same track in "
+                                      "the same class, or have clean laps there tonight." if not self.sender.dry_run
+                                 else "Dry run: the leaderboard isn't fetched.")
+            return
+        live = "on track now" if h.get("mode") == "live" else "tonight"
+        self.board_title.config(text=f"HEAD TO HEAD · {h.get('track')} · {h.get('class')} · {live}")
+        ds = h["drivers"][:4]
+        for i, c in enumerate(self.h2h_cols):
+            self.h2h_grid.columnconfigure(i, weight=1 if i < len(ds) else 0,   # share the width out
+                                          uniform="h" if i < len(ds) else "")
+            if i >= len(ds):
+                c["frame"].grid_remove()
+                continue
+            d = ds[i]
+            c["frame"].grid()
+            c["bar"].config(bg=d.get("colour") or DIM)
+            c["name"].config(text=str(d.get("name", "")).upper(), fg=ACCENT if d.get("name") == self.me else TEXT)
+            c["where"].config(text="FROM HOME" if d.get("where") == "home" else "SHED RIG")
+            gap = d.get("gap")
+            v = c["vals"]
+            v["best"].config(text=d.get("best") or "--", fg=PURPLE if gap == 0 else TEXT)
+            v["gap"].config(text="--" if gap is None else "FASTEST" if gap == 0 else f"+{gap:.3f}")
+            v["last"].config(text=d.get("last") or "--", fg=TEXT if d.get("last_clean") else ORANGE)
+            v["avg"].config(text=d.get("avg") or "--")
+            v["spread"].config(text="--" if d.get("spread") is None else f"{d['spread']:.3f}")
+            v["clean"].config(text=f"{d.get('clean', 0)}/{d.get('laps', 0)}")
+            v["pb"].config(text=(d.get("pb") or "--") + (f"  P{d['pos']}" if d.get("pos") else ""))
+            for k in range(3):
+                s = (d.get("sectors") or [None] * 3)[k]
+                king = (d.get("kings") or [False] * 3)[k]
+                v[f"s{k}"].config(text="--" if s is None else f"{s:.3f}", fg=PURPLE if king else TEXT)
+        lines = []
+        for a in h.get("analysis") or []:
+            lines.append(str(a.get("summary", "")))
+            cs = a.get("corners") or []
+            if cs:
+                lines.append("   " + "   ".join(f"{c['n']} +{c['dt']:.3f} {c['why']}" for c in cs))
+        self.h2h_text.config(text="\n".join(lines))
 
     # ---------------------------------------------------------- life
     def run(self):

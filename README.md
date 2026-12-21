@@ -48,7 +48,7 @@ Your key is locked to the iRacing account you first drive with, so it won't work
 
 ## The rig window (second monitor)
 
-The app opens a window with your current lap, live gap to your best this session, last lap, speed and gear, and whether this lap will count. Next to it is the host's leaderboard for the track you're on, with you highlighted. Drag it onto your second monitor and press **F11** for full screen (**Esc** to leave). Press **T** to switch the board between Tonight and All time. The window remembers where you put it. It's just a window: it opens no network port. The leaderboard refreshes every 10 seconds. Don't want it? Start the app with `--no-window`.
+The app opens a window with your current lap, live gap to your best this session, last lap, speed and gear, and whether this lap will count. Next to it is the host's leaderboard for the track you're on, with you highlighted. Drag it onto your second monitor and press **F11** for full screen (**Esc** to leave). Press **T** to switch the board between Tonight and All time. Press **H** for **head to head**: you and the other drivers on your track and class side by side (best and last laps, gaps, averages, sectors, all-time PBs) and where the time is, sector by sector and corner by corner. The window remembers where you put it. It's just a window: it opens no network port. The leaderboard refreshes every 10 seconds. Don't want it? Start the app with `--no-window`.
 
 ## Every race night
 
