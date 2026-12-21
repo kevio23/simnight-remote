@@ -203,8 +203,25 @@ def lap_payload(lap: dict, sess: dict, acct: str | None) -> dict | None:
                   "fixed_session": bool(st.get("fixed_session")),
                   "changed": bool(lap.get("setup_changed"))},
         "speed": speed,
+        "trace": full_trace(trace),
         "acct": acct,
     }
+
+
+# name: (decimals, min, max) - the same limits the viewer service checks
+TRACE_CHANNELS = {"t": (4, 0, 1200), "speed": (2, 0, 120), "throttle": (3, 0, 1), "brake": (3, 0, 1),
+                  "gear": (0, -1, 10), "steer": (3, -20, 20), "x": (1, -1e5, 1e5), "y": (1, -1e5, 1e5)}
+
+
+def full_trace(trace: dict) -> dict:
+    """The lap's full telemetry trace (1,001 points), as the shed rig keeps its
+    own laps, so head to head and the coaching work for laps driven at home.
+    Rounded to keep it about 50 KB."""
+    out = {}
+    for k, (nd, lo, hi) in TRACE_CHANNELS.items():
+        vals = [min(hi, max(lo, float(v))) for v in trace[k]]
+        out[k] = [round(v, nd) if nd else int(round(v)) for v in vals]
+    return out
 
 
 # ------------------------------------------------------------------ sending
@@ -276,7 +293,11 @@ class Sender:
                     self.say(f"  lap {lap['label']} not counted: {str(data.get('reason') or 'rejected')[:80]}")
             elif status == 403 and data.get("error") == "account":
                 raise SystemExit(ACCOUNT_MSG)
-            elif status in (401, 403, 422):
+            elif status in (413, 422) and "trace" in lap["payload"]:
+                # the host's viewer service hasn't been updated for full traces yet:
+                # send the lap again without it, so it still counts
+                lap["payload"].pop("trace")
+            elif status in (401, 403, 413, 422):
                 drv.ready_laps.pop(0)
                 self.say(f"  lap {lap['label']} refused ({status})")
             else:

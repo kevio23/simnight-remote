@@ -5,7 +5,7 @@ This small app runs on your own sim PC while you drive iRacing. It sends your la
 ## What it does and doesn't do
 
 - It reads iRacing only through iRacing's **official telemetry SDK**, and only for **your own car**. Other cars in your session are ignored and never sent.
-- It sends small messages **out** over HTTPS to the host's leaderboard address and nothing else: a live update about every 3 seconds, and each lap when you finish it. Every 10 seconds it also fetches the leaderboard for its rig window (the same board the viewer page shows).
+- It sends small messages **out** over HTTPS to the host's leaderboard address and nothing else: a live update about every 3 seconds, and each lap when you finish it, with the lap's telemetry trace (time, speed, throttle, brake, gear, steering and your car's position round the track, about 50 KB a lap) so the host's screens can compare you corner by corner. Every 10 seconds it also fetches the leaderboard for its rig window (the same board the viewer page shows).
 - It **listens on no port**, so nothing on the internet can connect to your PC through it. You don't need to change your router or firewall.
 - It never asks for your iRacing login. It doesn't read iRacing's memory, change anything in iRacing, or update itself.
 - It runs at below-normal priority so it never takes time from iRacing. If your internet drops, it keeps quiet and tries again.
