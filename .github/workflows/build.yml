@@ -1,0 +1,85 @@
+name: Build SimNightRemote.exe
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write        # publish the release
+      id-token: write        # sign the build attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install -r requirements.txt -r requirements-build.txt
+
+      - name: Test
+        run: python -m pytest -q
+
+      - name: Package SimNightRemote.exe
+        run: >
+          pyinstaller --noconfirm --onedir --name SimNightRemote
+          --hidden-import irsdk --hidden-import simnight.telemetry.iracing
+          --hidden-import simnight.telemetry.demo
+          run_remote.py
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "remote-data"
+          $out = & dist/SimNightRemote/SimNightRemote.exe --version
+          if ($LASTEXITCODE -ne 0 -or "$out" -notmatch "SimNight Remote") { throw "version check failed: $out" }
+          & dist/SimNightRemote/SimNightRemote.exe --demo --dry-run --seconds 8 --demo-speed 4 --no-window
+          if ($LASTEXITCODE -ne 0) { throw "demo run failed" }
+          # with the rig window: it closes itself when --seconds runs out
+          $p = Start-Process dist/SimNightRemote/SimNightRemote.exe -ArgumentList "--demo","--dry-run","--seconds","8" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "rig window run failed ($($p.ExitCode))" }
+
+      - name: Zip and checksum
+        shell: pwsh
+        run: |
+          Copy-Item README.md dist/SimNightRemote/README.md
+          Compress-Archive -Path dist/SimNightRemote -DestinationPath SimNightRemote-windows.zip
+          Get-FileHash SimNightRemote-windows.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SimNightRemote-windows
+          path: |
+            SimNightRemote-windows.zip
+            SHA256SUMS.txt
+
+      # Proof that this zip was built here, from this code, by GitHub Actions.
+      # Anyone can check it:  gh attestation verify SimNightRemote-windows.zip -R <owner>/<repo>
+      - name: Attest build provenance
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/attest@v4
+        with:
+          subject-path: SimNightRemote-windows.zip
+
+      - name: Publish release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          name: SimNight Remote v0.1.${{ github.run_number }}
+          files: |
+            SimNightRemote-windows.zip
+            SHA256SUMS.txt
+          make_latest: true
+          body: Download SimNightRemote-windows.zip, unzip it and double-click SimNightRemote.exe. See README for setup and how to check the download.

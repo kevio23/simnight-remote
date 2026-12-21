@@ -1,0 +1,71 @@
+import json
+
+import pytest
+
+from simnight import setups
+from simnight.recorder import Recorder
+from simnight.telemetry.demo import DemoSource
+from simnight_remote.app import TRACE_POINTS, Driver, account_tag
+
+
+def demo_driver(seconds):
+    src = DemoSource(seed=3)
+
+    def poll():
+        src.step(1 / 60)
+        return src.snapshot()
+    src.poll = poll
+    drv = Driver(src, "snr_" + "1" * 64)
+    for _ in range(int(seconds / (1 / 60))):
+        drv.tick()
+    return src, drv
+
+
+@pytest.mark.parametrize("setup,changed,ok", [
+    ({"load_type": "fixed", "modified": False, "fixed_session": True}, False, True),
+    ({"load_type": "iracing", "modified": False, "fixed_session": False}, False, True),
+    ({"load_type": "iracing", "modified": True, "fixed_session": False}, False, False),
+    ({"load_type": "user", "modified": False, "fixed_session": False}, False, False),
+    ({"load_type": "iracing", "modified": False, "fixed_session": False}, True, False),
+    (None, False, False),
+])
+def test_setup_rule(setup, changed, ok):
+    assert setups.check(setup, changed)[0] is ok
+
+
+def test_setup_change_mid_lap_is_noticed():
+    src = DemoSource(seed=5)
+    found = []
+    rec = Recorder(found.append)
+    for i in range(int(260 / (1 / 60))):
+        src.step(1 / 60)
+        if i == int(150 / (1 / 60)):
+            src.setup = {"load_type": "user", "modified": False, "fixed_session": False}
+        rec.feed(src.snapshot(), src.session())
+    assert found[0]["setup_changed"] is False
+    assert any(l["setup_changed"] for l in found[1:])
+
+
+def test_payloads_hold_only_the_fixed_fields():
+    _, drv = demo_driver(200)
+    live = drv.live_payload()
+    assert set(live) == {"v", "on_track", "track_id", "track", "car_id", "car", "lap", "pct", "lap_time",
+                         "last", "best", "delta", "speed", "gear", "pit", "valid", "setup_ok", "acct"}
+    lap = drv.ready_laps[0]["payload"]
+    assert len(lap["speed"]) == TRACE_POINTS and abs(sum(lap["sectors"]) - lap["lap_time"]) < 0.01
+    body = json.dumps([live, lap])
+    assert "100001" not in body          # the demo's account number is never sent
+
+
+def test_account_fingerprint():
+    key = "snr_" + "1" * 64
+    tag = account_tag(key, 845527)
+    assert len(tag) == 64 and tag == account_tag(key, "845527")
+    assert tag != account_tag(key, 845528) and tag != account_tag("snr_" + "2" * 64, 845527)
+    assert account_tag(key, None) is None
+
+
+def test_rig_window_state():
+    _, drv = demo_driver(200)
+    u = drv.ui_state()
+    assert u["connected"] and u["setup_ok"] is True and u["last"] is not None

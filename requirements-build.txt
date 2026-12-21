@@ -1,0 +1,3 @@
+# Tools used only by the GitHub build, pinned like the app's packages.
+pyinstaller==6.22.3
+pytest==9.2.0
