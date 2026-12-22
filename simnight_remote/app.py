@@ -3,6 +3,7 @@
     SimNightRemote.exe                 first run asks for the address and your key
     SimNightRemote.exe --replace-key   paste a new key from the host
     SimNightRemote.exe --forget-key    remove your key from this PC
+    SimNightRemote.exe --autostart on  open by itself whenever iRacing starts (off to stop)
     SimNightRemote.exe --demo --dry-run --seconds 30
                                        try it without iRacing; prints what it would send
 
@@ -26,11 +27,12 @@ import sys
 import time
 from pathlib import Path
 
-from simnight import analysis, credstore, setups
+from simnight import analysis, autostart, credstore, setups
 from simnight.recorder import Recorder
 
 from . import VERSION
 
+APP = "SimNightRemote"
 CRED_TARGET = "SimNight/RemoteDriverKey"
 ENV_KEY = "SIMNIGHT_REMOTE_KEY"
 KEY_RE = re.compile(r"^snr_[0-9a-f]{64}$")
@@ -388,6 +390,20 @@ def ask_key() -> str:
         print("  That isn't a driver key. It starts with snr_ and is 68 characters long.")
 
 
+def offer_autostart(cfg: dict) -> None:
+    """Ask once whether to open with iRacing. Nothing changes without a yes."""
+    if cfg.get("autostart_asked") or not autostart.available() or autostart.enabled(APP) or not sys.stdin.isatty():
+        return
+    answer = input("  Open SimNight Remote by itself whenever iRacing starts? It adds a small startup helper "
+                   "for your Windows user. (y/n): ").strip().lower()
+    cfg["autostart_asked"] = True
+    save_config(cfg)
+    if answer in ("y", "yes"):
+        autostart.command(APP, "on")
+    else:
+        print("  OK. To turn it on later: SimNightRemote.exe --autostart on")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="SimNightRemote", description="Send your laps to the host's leaderboard")
     ap.add_argument("--replace-key", action="store_true", help="paste a new key from the host")
@@ -398,6 +414,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print what would be sent; send nothing")
     ap.add_argument("--seconds", type=float, help="stop after this many seconds")
     ap.add_argument("--no-window", action="store_true", help="don't open the rig window (console only)")
+    ap.add_argument("--autostart", choices=["on", "off"], help="open by itself whenever iRacing starts")
+    ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)      # opened by auto-start
     ap.add_argument("--version", action="store_true")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
@@ -408,6 +426,8 @@ def main(argv=None) -> int:
     if args.version:
         print(f"SimNight Remote {VERSION}")
         return 0
+    if args.autostart:
+        return autostart.command(APP, args.autostart)
     if args.forget_key:
         credstore.delete(CRED_TARGET)
         print("Key removed from this PC.")
@@ -416,6 +436,13 @@ def main(argv=None) -> int:
         print("Demo laps aren't real, so --demo only works with --dry-run.")
         return 1
 
+    if not args.dry_run:
+        if not autostart.claim_app(APP):        # two copies would send every lap twice
+            if args.auto:
+                return 0
+            raise SystemExit("SimNight Remote is already open. Look for its window on the taskbar.")
+        autostart.refresh(APP)
+
     print(f"SimNight Remote {VERSION}. Keep this window open while you race; close it to stop.")
     cfg = load_config()
     if args.url:
@@ -423,9 +450,12 @@ def main(argv=None) -> int:
         save_config(cfg)
     url, key, me_name = cfg.get("url", ""), None, None
     if not args.dry_run:
+        key = None if args.replace_key else read_key()
+        if args.auto and not (key and url.startswith("https://")):
+            raise SystemExit("SimNight Remote isn't set up yet. Double-click SimNightRemote.exe once to "
+                             "add the leaderboard address and your key.")
         if not url.startswith("https://"):
             url = ask_url(cfg)
-        key = None if args.replace_key else read_key()
         if not key:
             key = ask_key()
         try:
@@ -434,13 +464,15 @@ def main(argv=None) -> int:
             status, me = 0, {}
             print(f"  Can't reach the leaderboard right now ({type(e).__name__}). I'll keep trying while you drive.")
         if status == 401:
-            print("  The leaderboard doesn't recognise that key. Ask the host for a new one and run with --replace-key.")
-            return 1
+            raise SystemExit("The leaderboard doesn't recognise your key. Ask the host for a new one and run "
+                             "SimNightRemote.exe --replace-key")
         if status == 403:
             print("  The host has paused drivers from home for now. I'll keep trying.")
         if status == 200:
             me_name = str(me.get("name") or "")[:24] or None
             print(f"  Driving as: {me_name}")
+            if not args.auto:
+                offer_autostart(cfg)
 
     lower_priority()                              # never take CPU time from iRacing
     if args.demo:
@@ -476,12 +508,21 @@ def main(argv=None) -> int:
     t = threading.Thread(target=worker, name="telemetry", daemon=True)
     t.start()
     from .window import RigWindow
-    RigWindow(drv, sender, me_name, stop, load_config, save_config).run()
+    RigWindow(drv, sender, me_name, stop, load_config, save_config, show=args.auto).run()
     stop.set()
     t.join(timeout=3)
     if failed:
         raise SystemExit(failed[0])
     return 0
+
+
+def _pause(text: str) -> None:
+    """Keep a problem readable: a message box if iRacing opened us (the console
+    is minimised), otherwise the console stays open."""
+    if "--auto" in sys.argv:
+        autostart.alert("SimNight Remote", text)
+    elif getattr(sys, "frozen", False):
+        input("Press Enter to close...")
 
 
 def run() -> int:
@@ -491,13 +532,12 @@ def run() -> int:
     except SystemExit as e:
         if e.code in (None, 0):
             raise
-        print(e.code if isinstance(e.code, str) else f"Exited with code {e.code}")
-        if getattr(sys, "frozen", False):
-            input("Press Enter to close...")
+        text = e.code if isinstance(e.code, str) else f"Exited with code {e.code}"
+        print(text)
+        _pause(text)
         return 1
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
-        if getattr(sys, "frozen", False):
-            input("Press Enter to close...")
+        _pause(f"SimNight Remote stopped: {type(e).__name__}: {e}")
         return 1

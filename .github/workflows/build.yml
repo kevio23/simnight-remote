@@ -48,6 +48,50 @@ jobs:
           $p = Start-Process dist/SimNightRemote/SimNightRemote.exe -ArgumentList "--demo","--dry-run","--seconds","8" -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "rig window run failed ($($p.ExitCode))" }
 
+      - name: Package SimNightAutoStart.exe (opens the app when iRacing starts)
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onedir --noconsole --name SimNightAutoStart run_autostart.py
+          if ($LASTEXITCODE -ne 0) { throw "packaging the helper failed" }
+          Copy-Item -Recurse dist/SimNightAutoStart dist/SimNightRemote/autostart
+
+      - name: Test auto-start with a stand-in for iRacing
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "autostart-remote"
+          # a stand-in for iRacing: ping.exe under iRacing's name
+          $fake = Join-Path $env:RUNNER_TEMP "iRacingUI.exe"
+          Copy-Item "$env:SystemRoot\System32\PING.EXE" $fake
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          & dist/SimNightRemote/SimNightRemote.exe --autostart on
+          if ($LASTEXITCODE -ne 0) { throw "turning auto-start on failed" }
+          Get-ItemPropertyValue $run "SimNightRemote auto-start"
+          # no leaderboard here, so have the helper open it in dry-run mode
+          $watch = Join-Path $env:LOCALAPPDATA "SimNightRemote/autostart/watch.json"
+          $cfg = Get-Content $watch -Raw | ConvertFrom-Json
+          $cfg.args = @("--auto", "--demo", "--dry-run", "--seconds", "60")
+          $cfg | ConvertTo-Json | Set-Content $watch -Encoding utf8NoBOM
+          $ir = Start-Process $fake -ArgumentList "-n","300","127.0.0.1" -PassThru
+          Add-Type -Name Win -Namespace Native -MemberDefinition @"
+          [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);
+          [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
+          [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+          "@
+          $h = [IntPtr]::Zero
+          for ($i = 0; $i -lt 40 -and $h -eq [IntPtr]::Zero; $i++) {
+            Start-Sleep -Seconds 1
+            $h = [Native.Win]::FindWindow("TkTopLevel", "SimNight Remote")
+          }
+          if ($h -eq [IntPtr]::Zero) { throw "the friends' app did not open with iRacing" }
+          Start-Sleep -Seconds 2
+          if ([Native.Win]::IsIconic($h) -or -not [Native.Win]::IsWindowVisible($h)) { throw "rig window opened minimised" }
+          & dist/SimNightRemote/SimNightRemote.exe --autostart off
+          if ($LASTEXITCODE -ne 0) { throw "turning auto-start off failed" }
+          if (Get-Process SimNightAutoStart -ErrorAction SilentlyContinue) { throw "helper still running" }
+          if ((Get-Item $run).GetValue("SimNightRemote auto-start")) { throw "startup entry left behind" }
+          Get-Process SimNightRemote -ErrorAction SilentlyContinue | Stop-Process -Force
+          Stop-Process -Id $ir.Id -Force
+
       - name: Zip and checksum
         shell: pwsh
         run: |

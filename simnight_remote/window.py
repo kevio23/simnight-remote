@@ -26,7 +26,7 @@ def fmt_delta(d):
 
 
 class RigWindow:
-    def __init__(self, drv, sender, me_name, stop, load_config, save_config):
+    def __init__(self, drv, sender, me_name, stop, load_config, save_config, show=False):
         self.drv, self.sender, self.me, self.stop = drv, sender, me_name, stop
         self.load_config, self.save_config = load_config, save_config
         self.period = "night"
@@ -49,6 +49,8 @@ class RigWindow:
         self.fonts = {}
         self._build()
         self._scale = 0
+        if show:        # auto-start opens the console minimised; this window should still show
+            self.root.after(300, self.root.deiconify)
 
     # ---------------------------------------------------------- layout
     def _font(self, name, size, weight="bold"):
