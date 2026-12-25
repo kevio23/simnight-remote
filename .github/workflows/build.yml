@@ -79,6 +79,7 @@ jobs:
           $old = Join-Path $env:LOCALAPPDATA "$app\autostart"
           New-Item -ItemType Directory -Force $old | Out-Null
           Set-Content (Join-Path $old "watch.json") "{}"
+          if (-not (Test-Path $run)) { New-Item $run | Out-Null }
           Set-ItemProperty $run "$app auto-start" "old"
           "" | cmd /c "`"dist\$app\Start With iRacing - ON.bat`""
           if (-not (Test-Path $link)) { throw "no startup shortcut" }
