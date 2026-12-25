@@ -43,6 +43,7 @@ gh attestation verify .\SimNightRemote-windows.zip -R <this repo's owner>/<this 
 4. Paste the **leaderboard address** the host gave you (it starts with `https://`).
 5. Paste your **driver key** (it starts with `snr_`). It doesn't show as you paste. It's saved in Windows Credential Manager, not in a file. Don't share it: it's what lets the leaderboard know it's you.
 6. The window says **Driving as: your name**. Leave it open while you race.
+7. The app asks once whether to **open by itself whenever iRacing starts**. Type `y` for yes or `n` for no.
 
 Your key is locked to the iRacing account you first drive with, so it won't work for anyone else. If you change iRacing account, ask the host for a new key. The app never sends your iRacing customer number, only a scrambled fingerprint of it.
 
@@ -52,14 +53,21 @@ The app opens a window with your current lap, live gap to your best this session
 
 ## Every race night
 
-Double-click `SimNightRemote.exe`, then start iRacing. Each lap shows up in the window as "sent to the leaderboard" or "not counted" with the reason.
+If you said yes to auto-start, just start iRacing: the app opens by itself. Otherwise double-click `SimNightRemote.exe`, then start iRacing. Each lap shows up in the window as "sent to the leaderboard" or "not counted" with the reason.
+
+## Start with iRacing (optional)
+
+- **Turn on:** `SimNightRemote.exe --autostart on`
+- **Turn off:** `SimNightRemote.exe --autostart off`, or in Windows under Settings > Apps > Startup.
+
+It adds a small helper, `SimNightAutoStart.exe`, that starts when you sign in to Windows and checks the list of running program names every 5 seconds. When iRacing appears, it opens the app once. It uses no network, never touches iRacing and needs no admin rights. It's copied to `%LOCALAPPDATA%\SimNightRemote\autostart`, with one entry for your Windows user under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. After downloading a new version, open it once and auto-start switches to it.
 
 ## Change or remove
 
 - **New key from the host:** `SimNightRemote.exe --replace-key`
 - **Remove your key from this PC:** `SimNightRemote.exe --forget-key` (or in PowerShell: `cmdkey /delete:SimNight/RemoteDriverKey`)
 - **Different leaderboard address:** `SimNightRemote.exe --url https://...`
-- **Uninstall:** run `--forget-key`, then delete the folder and `%LOCALAPPDATA%\SimNightRemote`.
+- **Uninstall:** run `--autostart off` and `--forget-key`, then delete the folder and `%LOCALAPPDATA%\SimNightRemote`.
 - **Try it without iRacing:** `SimNightRemote.exe --demo --dry-run --seconds 30` prints what it would send and sends nothing.
 
 ## What's in this repo
