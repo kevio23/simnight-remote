@@ -101,6 +101,23 @@ jobs:
             & $mp -Scan -ScanType 3 -File (Resolve-Path $d).Path -DisableRemediation
             if ($LASTEXITCODE -ne 0) { throw "Defender flagged $d (or the scan failed: $LASTEXITCODE)" }
           }
+          # the way a friend gets it: downloaded files carry Windows' "from the internet" mark,
+          # which makes Defender ask its cloud service about them
+          function Test-Download($src, $exe, $argList) {
+            $dir = Join-Path $env:RUNNER_TEMP ("dl-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
+            Copy-Item -Recurse $src $dir
+            Get-ChildItem $dir -Recurse -File | ForEach-Object { Set-Content $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/" }
+            $si = [Diagnostics.ProcessStartInfo]::new((Join-Path $dir $exe), $argList)
+            $si.UseShellExecute = $false
+            $p = [Diagnostics.Process]::Start($si)
+            Start-Sleep -Seconds 60
+            if (-not $p.HasExited) { $p.Kill() }
+            & (Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe") -Scan -ScanType 3 -File $dir -DisableRemediation | Out-Host
+            $clean = $LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $dir $exe))
+            "$src : exe present $(Test-Path (Join-Path $dir $exe)), scan exit $LASTEXITCODE" | Out-Host
+            return $clean
+          }
+          if (-not (Test-Download "dist/SimNightRemote" "SimNightRemote.exe" "--demo --dry-run --seconds 40")) { throw "Defender flagged the downloaded SimNightRemote.exe" }
           $found = @(Get-MpThreatDetection)
           if ($found) { Get-MpThreat | Format-List ThreatName, Resources; throw "Defender flagged something" }
 
