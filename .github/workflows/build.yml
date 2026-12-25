@@ -54,9 +54,19 @@ jobs:
           # GitHub's machines have it mostly off; friends' PCs have it on
           $p = Get-MpPreference
           if ($p.ExclusionPath) { Remove-MpPreference -ExclusionPath $p.ExclusionPath }
-          Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false -MAPSReporting Advanced -SubmitSamplesConsent NeverSend
-          Update-MpSignature
-          Get-MpComputerStatus | Format-List AMRunningMode, RealTimeProtectionEnabled, BehaviorMonitorEnabled, AntivirusSignatureVersion
+          Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false -DisableBlockAtFirstSeen $false -MAPSReporting Advanced -SubmitSamplesConsent SendSafeSamples   # as on a home PC
+          $mp = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+          for ($i = 1; $i -le 5; $i++) {      # the service can be restarting after the change above
+            & $mp -SignatureUpdate
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Seconds 15
+          }
+          & $mp -ValidateMapsConnection       # cloud checks are what flagged v0.1.48
+          "cloud check exit code: $LASTEXITCODE"
+          $s = Get-MpComputerStatus
+          $s | Format-List AMRunningMode, AMServiceEnabled, RealTimeProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          if (-not ($s.RealTimeProtectionEnabled -and $s.BehaviorMonitorEnabled)) { throw "Defender's protection is not on, so the checks below would prove nothing" }
+          exit 0
 
       - name: Test "Start With iRacing"
         shell: pwsh
