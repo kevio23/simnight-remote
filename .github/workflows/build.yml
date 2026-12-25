@@ -31,7 +31,8 @@ jobs:
 
       - name: Package SimNightRemote.exe
         run: >
-          pyinstaller --noconfirm --onedir --name SimNightRemote
+          python version_info.py SimNightRemote "SimNight Remote" "0.1.${{ github.run_number }}" version-SimNightRemote.txt &&
+          pyinstaller --noconfirm --onedir --name SimNightRemote --version-file version-SimNightRemote.txt
           --hidden-import irsdk --hidden-import simnight.telemetry.iracing
           --hidden-import simnight.telemetry.demo
           run_remote.py
@@ -61,7 +62,7 @@ jobs:
             if ($LASTEXITCODE -eq 0) { break }
             Start-Sleep -Seconds 15
           }
-          & $mp -ValidateMapsConnection       # cloud checks are what flagged v0.1.48
+          & $mp -ValidateMapsConnection       # as on a home PC
           "cloud check exit code: $LASTEXITCODE"
           $s = Get-MpComputerStatus
           $s | Format-List AMRunningMode, AMServiceEnabled, RealTimeProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
@@ -97,6 +98,7 @@ jobs:
         shell: pwsh
         run: |
           $mp = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+          if (-not (Get-Item "dist/SimNightRemote/SimNightRemote.exe").VersionInfo.ProductVersion) { throw "SimNightRemote.exe has no version details" }
           foreach ($d in @("dist/SimNightRemote")) {
             & $mp -Scan -ScanType 3 -File (Resolve-Path $d).Path -DisableRemediation
             if ($LASTEXITCODE -ne 0) { throw "Defender flagged $d (or the scan failed: $LASTEXITCODE)" }
