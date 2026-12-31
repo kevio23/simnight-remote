@@ -49,7 +49,7 @@ class RigWindow:
         self.fonts = {}
         self._build()
         self._scale = 0
-        if show:        # auto-start opens the console minimised; this window should still show
+        if show:        # the startup shortcut opens the console minimised; this window should still show
             self.root.after(300, self.root.deiconify)
 
     # ---------------------------------------------------------- layout

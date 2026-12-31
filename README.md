@@ -43,7 +43,7 @@ gh attestation verify .\SimNightRemote-windows.zip -R <this repo's owner>/<this 
 4. Paste the **leaderboard address** the host gave you (it starts with `https://`).
 5. Paste your **driver key** (it starts with `snr_`). It doesn't show as you paste. It's saved in Windows Credential Manager, not in a file. Don't share it: it's what lets the leaderboard know it's you.
 6. The window says **Driving as: your name**. Leave it open while you race.
-7. The app asks once whether to **open by itself whenever iRacing starts**. Type `y` for yes or `n` for no.
+7. Optional: double-click `Start With iRacing - ON.bat` so the app starts by itself with iRacing.
 
 Your key is locked to the iRacing account you first drive with, so it won't work for anyone else. If you change iRacing account, ask the host for a new key. The app never sends your iRacing customer number, only a scrambled fingerprint of it.
 
@@ -53,21 +53,23 @@ The app opens a window with your current lap, live gap to your best this session
 
 ## Every race night
 
-If you said yes to auto-start, just start iRacing: the app opens by itself. Otherwise double-click `SimNightRemote.exe`, then start iRacing. Each lap shows up in the window as "sent to the leaderboard" or "not counted" with the reason.
+If you turned on Start With iRacing, just start iRacing. Otherwise double-click `SimNightRemote.exe`, then start iRacing. Each lap shows up in the window as "sent to the leaderboard" or "not counted" with the reason.
 
 ## Start with iRacing (optional)
 
-- **Turn on:** `SimNightRemote.exe --autostart on`
-- **Turn off:** `SimNightRemote.exe --autostart off`, or in Windows under Settings > Apps > Startup.
+- **Turn on:** double-click `Start With iRacing - ON.bat`, after you've opened the app once and added your key.
+- **Turn off:** double-click `Start With iRacing - OFF.bat`, or press Win+R, type `shell:startup` and delete the shortcut.
 
-It adds a small helper, `SimNightAutoStart.exe`, that starts when you sign in to Windows and checks the list of running program names every 5 seconds. When iRacing appears, it opens the app once. It uses no network, never touches iRacing and needs no admin rights. It's copied to `%LOCALAPPDATA%\SimNightRemote\autostart`, with one entry for your Windows user under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. After downloading a new version, open it once and auto-start switches to it.
+It puts one ordinary shortcut in your Windows Startup folder. The app then opens minimised when you sign in to Windows and waits, sending nothing. When you join an iRacing session it connects and its rig window appears. If you close it, open it yourself or it comes back at your next sign-in. It needs no admin rights and installs no other program. If you used v0.1.7, ON and OFF both remove that version's helper program.
+
+If Windows Security removes the app, leave Defender on, check that your download matches `SHA256SUMS.txt`, and tell the host.
 
 ## Change or remove
 
 - **New key from the host:** `SimNightRemote.exe --replace-key`
 - **Remove your key from this PC:** `SimNightRemote.exe --forget-key` (or in PowerShell: `cmdkey /delete:SimNight/RemoteDriverKey`)
 - **Different leaderboard address:** `SimNightRemote.exe --url https://...`
-- **Uninstall:** run `--autostart off` and `--forget-key`, then delete the folder and `%LOCALAPPDATA%\SimNightRemote`.
+- **Uninstall:** double-click `Start With iRacing - OFF.bat`, run `--forget-key`, then delete the folder and `%LOCALAPPDATA%\SimNightRemote`.
 - **Try it without iRacing:** `SimNightRemote.exe --demo --dry-run --seconds 30` prints what it would send and sends nothing.
 
 ## What's in this repo

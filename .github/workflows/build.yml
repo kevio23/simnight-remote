@@ -31,7 +31,8 @@ jobs:
 
       - name: Package SimNightRemote.exe
         run: >
-          pyinstaller --noconfirm --onedir --name SimNightRemote
+          python version_info.py SimNightRemote "SimNight Remote" "0.1.${{ github.run_number }}" version-SimNightRemote.txt &&
+          pyinstaller --noconfirm --onedir --name SimNightRemote --version-file version-SimNightRemote.txt
           --hidden-import irsdk --hidden-import simnight.telemetry.iracing
           --hidden-import simnight.telemetry.demo
           run_remote.py
@@ -48,53 +49,84 @@ jobs:
           $p = Start-Process dist/SimNightRemote/SimNightRemote.exe -ArgumentList "--demo","--dry-run","--seconds","8" -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "rig window run failed ($($p.ExitCode))" }
 
-      - name: Package SimNightAutoStart.exe (opens the app when iRacing starts)
+      - name: Turn on Microsoft Defender for the next checks
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --onedir --noconsole --name SimNightAutoStart run_autostart.py
-          if ($LASTEXITCODE -ne 0) { throw "packaging the helper failed" }
-          Copy-Item -Recurse dist/SimNightAutoStart dist/SimNightRemote/autostart
-
-      - name: Test auto-start with a stand-in for iRacing
-        shell: pwsh
-        run: |
-          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "autostart-remote"
-          # a stand-in for iRacing: ping.exe under iRacing's name
-          $fake = Join-Path $env:RUNNER_TEMP "iRacingUI.exe"
-          Copy-Item "$env:SystemRoot\System32\PING.EXE" $fake
-          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-          & dist/SimNightRemote/SimNightRemote.exe --autostart on
-          if ($LASTEXITCODE -ne 0) { throw "turning auto-start on failed" }
-          Get-ItemPropertyValue $run "SimNightRemote auto-start"
-          # no leaderboard here, so have the helper open it in dry-run mode
-          $watch = Join-Path $env:LOCALAPPDATA "SimNightRemote/autostart/watch.json"
-          $cfg = Get-Content $watch -Raw | ConvertFrom-Json
-          $cfg.args = @("--auto", "--demo", "--dry-run", "--seconds", "60")
-          $cfg | ConvertTo-Json | Set-Content $watch -Encoding utf8NoBOM
-          $ir = Start-Process $fake -ArgumentList "-n","300","127.0.0.1" -PassThru
-          Add-Type -Name Win -Namespace Native -MemberDefinition @"
-          [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);
-          [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
-          [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
-          "@
-          $h = [IntPtr]::Zero
-          for ($i = 0; $i -lt 40 -and $h -eq [IntPtr]::Zero; $i++) {
-            Start-Sleep -Seconds 1
-            $h = [Native.Win]::FindWindow("TkTopLevel", "SimNight Remote")
+          # GitHub's machines have it mostly off; friends' PCs have it on
+          $p = Get-MpPreference
+          if ($p.ExclusionPath) { Remove-MpPreference -ExclusionPath $p.ExclusionPath }
+          Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableScriptScanning $false -DisableBlockAtFirstSeen $false -MAPSReporting Advanced -SubmitSamplesConsent SendSafeSamples   # as on a home PC
+          $mp = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+          for ($i = 1; $i -le 5; $i++) {      # the service can be restarting after the change above
+            & $mp -SignatureUpdate
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Seconds 15
           }
-          if ($h -eq [IntPtr]::Zero) { throw "the friends' app did not open with iRacing" }
-          Start-Sleep -Seconds 2
-          if ([Native.Win]::IsIconic($h) -or -not [Native.Win]::IsWindowVisible($h)) { throw "rig window opened minimised" }
-          & dist/SimNightRemote/SimNightRemote.exe --autostart off
-          if ($LASTEXITCODE -ne 0) { throw "turning auto-start off failed" }
-          if (Get-Process SimNightAutoStart -ErrorAction SilentlyContinue) { throw "helper still running" }
-          if ((Get-Item $run).GetValue("SimNightRemote auto-start")) { throw "startup entry left behind" }
-          Get-Process SimNightRemote -ErrorAction SilentlyContinue | Stop-Process -Force
-          Stop-Process -Id $ir.Id -Force
+          & $mp -ValidateMapsConnection       # as on a home PC
+          "cloud check exit code: $LASTEXITCODE"
+          $s = Get-MpComputerStatus
+          $s | Format-List AMRunningMode, AMServiceEnabled, RealTimeProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+          if (-not ($s.RealTimeProtectionEnabled -and $s.BehaviorMonitorEnabled)) { throw "Defender's protection is not on, so the checks below would prove nothing" }
+          exit 0
+
+      - name: Test "Start With iRacing"
+        shell: pwsh
+        run: |
+          $app = "SimNightRemote"
+          Copy-Item "windows/*" "dist/$app/"
+          $link = Join-Path ([Environment]::GetFolderPath("Startup")) "$app (waits for iRacing).lnk"
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          # leftovers from the first auto-start version must be tidied up
+          $old = Join-Path $env:LOCALAPPDATA "$app\autostart"
+          New-Item -ItemType Directory -Force $old | Out-Null
+          Set-Content (Join-Path $old "watch.json") "{}"
+          if (-not (Test-Path $run)) { New-Item $run | Out-Null }
+          Set-ItemProperty $run "$app auto-start" "old"
+          "" | cmd /c "`"dist\$app\Start With iRacing - ON.bat`""
+          if (-not (Test-Path $link)) { throw "no startup shortcut" }
+          $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+          if ($s.Arguments -ne "--wait" -or -not (Test-Path $s.TargetPath)) { throw "bad shortcut: $($s.TargetPath) $($s.Arguments)" }
+          if ((Test-Path $old) -or (Get-Item $run).GetValue("$app auto-start")) { throw "old helper left behind" }
+          Start-Sleep -Seconds 10
+          # there's no driver key on this machine, so it shows "isn't set up yet" and stays there
+          if (-not (Get-Process $app -ErrorAction SilentlyContinue)) { throw "the shortcut did not open the app" }
+          Get-Process $app -ErrorAction SilentlyContinue | Stop-Process -Force
+          "" | cmd /c "`"dist\$app\Start With iRacing - OFF.bat`""
+          if (Test-Path $link) { throw "startup shortcut left behind" }
+
+      - name: Check Microsoft Defender found nothing
+        shell: pwsh
+        run: |
+          $mp = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+          if (-not (Get-Item "dist/SimNightRemote/SimNightRemote.exe").VersionInfo.ProductVersion) { throw "SimNightRemote.exe has no version details" }
+          foreach ($d in @("dist/SimNightRemote")) {
+            & $mp -Scan -ScanType 3 -File (Resolve-Path $d).Path -DisableRemediation
+            if ($LASTEXITCODE -ne 0) { throw "Defender flagged $d (or the scan failed: $LASTEXITCODE)" }
+          }
+          # the way a friend gets it: downloaded files carry Windows' "from the internet" mark,
+          # which makes Defender ask its cloud service about them
+          function Test-Download($src, $exe, $argList) {
+            $dir = Join-Path $env:RUNNER_TEMP ("dl-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
+            Copy-Item -Recurse $src $dir
+            Get-ChildItem $dir -Recurse -File | ForEach-Object { Set-Content $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/" }
+            $si = [Diagnostics.ProcessStartInfo]::new((Join-Path $dir $exe), $argList)
+            $si.UseShellExecute = $false
+            $p = [Diagnostics.Process]::Start($si)
+            Start-Sleep -Seconds 60
+            if (-not $p.HasExited) { $p.Kill() }
+            & (Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe") -Scan -ScanType 3 -File $dir -DisableRemediation | Out-Host
+            $clean = $LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $dir $exe))
+            "$src : exe present $(Test-Path (Join-Path $dir $exe)), scan exit $LASTEXITCODE" | Out-Host
+            return $clean
+          }
+          if (-not (Test-Download "dist/SimNightRemote" "SimNightRemote.exe" "--demo --dry-run --seconds 40")) { throw "Defender flagged the downloaded SimNightRemote.exe" }
+          $found = @(Get-MpThreatDetection)
+          if ($found) { Get-MpThreat | Format-List ThreatName, Resources; throw "Defender flagged something" }
 
       - name: Zip and checksum
         shell: pwsh
         run: |
+          Copy-Item windows/* dist/SimNightRemote/
           Copy-Item README.md dist/SimNightRemote/README.md
           Compress-Archive -Path dist/SimNightRemote -DestinationPath SimNightRemote-windows.zip
           Get-FileHash SimNightRemote-windows.zip -Algorithm SHA256 |
