@@ -66,9 +66,10 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or "$out" -notmatch "SimNight Remote") { throw "version check failed: $out" }
           & dist/SimNightRemote/SimNightRemote.exe --demo --dry-run --seconds 8 --demo-speed 4 --no-window
           if ($LASTEXITCODE -ne 0) { throw "demo run failed" }
-          # with the coach on: a fault in it prints a line that starts "! coach"
+          # with the coach on: a fault in it prints a line that starts "! coach:". ("! coach voice:"
+          # is expected here, because GitHub's machines have no sound output)
           $out = & dist/SimNightRemote/SimNightRemote.exe --demo --dry-run --seconds 60 --demo-speed 6 --no-window --coach
-          if ($LASTEXITCODE -ne 0 -or "$out" -match "! coach") { throw "demo run with the coach failed: $out" }
+          if ($LASTEXITCODE -ne 0 -or "$out" -match "! coach:") { throw "demo run with the coach failed: $out" }
           if (Get-ChildItem dist/SimNightRemote -Recurse -Include "*sounddevice*", "*portaudio*", "*pynput*") { throw "microphone or keyboard parts in the friends' app" }
           # with the rig window: it closes itself when --seconds runs out
           $p = Start-Process dist/SimNightRemote/SimNightRemote.exe -ArgumentList "--demo","--dry-run","--seconds","8" -PassThru -Wait
