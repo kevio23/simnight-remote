@@ -99,7 +99,8 @@ class Circuit:
 class DemoSource:
     name = "demo"
 
-    def __init__(self, car_class: str = "gt3", speed: float = 1.0, seed: int | None = None):
+    def __init__(self, car_class: str = "gt3", speed: float = 1.0, seed: int | None = None,
+                 race_minutes: float = 0):
         self.circuit = Circuit()
         self.car_class = car_class
         self.car = CARS[car_class]
@@ -120,6 +121,15 @@ class DemoSource:
         self.incidents = 0
         self.surface = ON_TRACK
         self.v = 30.0
+        # fuel, tyres and traffic for the coach
+        self.race_s = race_minutes * 60
+        self.tank = 45.0
+        self.fuel = self.tank
+        self.tyre_laps = 0
+        self.sets = 1
+        self.wear = 1.0                       # as iRacing shows it: only updated at a stop
+        self.pit = False
+        self.beside = 1
         self._new_lap_plan()
 
     # ---------------------------------------------------------------- setup
@@ -141,11 +151,12 @@ class DemoSource:
         waves = 3 + int(_h(name + "w") * 3)
         noise = [self.rng.gauss(0, 0.011) for _ in range(12)]
         m = self.circuit.m
+        fade = 1 - 0.0012 * self.tyre_laps if self.race_s else 1.0   # tyres going off
 
         def factor(i):
             f = i / m
             local = 0.025 * (0.5 + 0.5 * math.sin(2 * math.pi * waves * f + phase))
-            return skill - local + noise[int(f * 12) % 12]
+            return fade * (skill - local + noise[int(f * 12) % 12])
 
         self.profile = self.circuit.speed_profile(self.car, factor)
         self.mistake = None
@@ -174,6 +185,20 @@ class DemoSource:
                 if not mk["hit"]:
                     mk["hit"] = True
                     self.incidents += mk["inc"]
+        if self.race_s:
+            per_lap = 2.6
+            if not self.pit and pct > 0.96 and self.fuel < per_lap * 1.3:
+                self.pit = True               # stop: worn tyres are read, new ones go on
+                self.wear = round(1 - 0.011 * self.tyre_laps, 3)
+            elif self.pit and 0.03 < pct < 0.5:
+                self.pit, self.fuel, self.tyre_laps, self.wear = False, self.tank, 0, 1.0
+                self.sets += 1
+                self._new_lap_plan()
+            if self.pit:
+                target = min(target, 22.0)
+            self.fuel = max(0.0, self.fuel - per_lap * target * dt / L)
+            # a car comes alongside for a few seconds now and then
+            self.beside = 2 if (self.t % 47) < 3 else 1
         self.surface = surface
         prev_v = self.v
         self.v = target
@@ -193,6 +218,7 @@ class DemoSource:
                 # iRacing posts the official time a moment after the line
                 self._pending_last = (self.t + 0.4, round(lap_time, 4))
             self.lap = new_lap
+            self.tyre_laps += 1
             self.lap_start_t = cross_t
             self._new_lap_plan()
 
@@ -212,10 +238,17 @@ class DemoSource:
             "Lap": self.lap + 1, "LapCompleted": self.lap, "LapDistPct": pct,
             "LapCurrentLapTime": self.t - self.lap_start_t, "LapLastLapTime": self.last_lap_time,
             "Speed": self.v, "Throttle": thr, "Brake": brk, "Gear": gear,
-            "SteeringWheelAngle": steer * 8, "Yaw": c.heading[i],
+            "BrakeABSactive": brk > 0.9, "RPM": self.v / gear * 420 * (1.07 if 0.3 < acc and self.v < 35 else 1.0),
+            "dcTractionControl": 4.0, "SteeringWheelAngle": steer * 8, "YawRate": steer / (6 * c.ds) * self.v, "Yaw": c.heading[i],
             "VelocityX": self.v, "VelocityY": 0.0,
-            "PlayerTrackSurface": self.surface, "OnPitRoad": False,
+            "PlayerTrackSurface": self.surface, "OnPitRoad": self.pit,
             "PlayerCarMyIncidentCount": self.incidents,
+            "FuelLevel": self.fuel, "CarLeftRight": self.beside, "TrackTempCrew": 31.0,
+            "SessionState": 4, "PlayerCarPosition": 6 if self.race_s else 0,
+            "SessionLapsTotal": 32767,
+            "SessionTimeRemain": max(0.0, self.race_s - self.t) if self.race_s else 604800.0,
+            **{f"{c}TiresUsed": self.sets for c in ("LF", "RF", "LR", "RR")},
+            **{f"{c}wear{p}": self.wear for c in ("LF", "RF", "LR", "RR") for p in "LMR"},
         }
 
     # ------------------------------------------------------------ interface
@@ -238,7 +271,8 @@ class DemoSource:
             "sectors": [0.0, 0.31, 0.64],
             "car_id": self.car["car_id"], "car_name": self.car["car_name"],
             "car_path": self.car["car_path"], "car_class_short": "",
-            "session_types": ["Offline Testing"],
+            "session_types": ["Race" if self.race_s else "Offline Testing"],
             "setup": self.setup,
+            "fuel_max_l": self.tank, "fuel_kg_per_l": 0.75,
             "account": 100001,
         }

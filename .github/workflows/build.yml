@@ -26,6 +26,12 @@ jobs:
       - name: Install
         run: pip install -r requirements.txt -r requirements-build.txt
 
+      - name: Get the coach's voice pack
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/make-voice-pack.ps1 -Out "$env:RUNNER_TEMP/voice"
+
       - name: Test
         run: python -m pytest -q
 
@@ -34,8 +40,23 @@ jobs:
           python version_info.py SimNightRemote "SimNight Remote" "0.1.${{ github.run_number }}" version-SimNightRemote.txt &&
           pyinstaller --noconfirm --onedir --name SimNightRemote --version-file version-SimNightRemote.txt
           --hidden-import irsdk --hidden-import simnight.telemetry.iracing
-          --hidden-import simnight.telemetry.demo
+          --hidden-import simnight.telemetry.demo --collect-all sherpa_onnx
           run_remote.py
+
+      - name: Test the coach's voice in the packaged app
+        shell: pwsh
+        run: |
+          # install the pack the way a friend does, then have the exe speak and check its own words
+          Compress-Archive -Path "$env:RUNNER_TEMP/voice/*" -DestinationPath SimNight-voice.zip
+          Copy-Item windows/install-voice.ps1, voice-pack.sha256 $env:RUNNER_TEMP
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "voice-home"
+          & dist/SimNightRemote/SimNightRemote.exe --voice-check
+          if ($LASTEXITCODE -ne 0) { throw "speech parts missing from the app" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP/install-voice.ps1" -Zip (Resolve-Path SimNight-voice.zip)
+          if ($LASTEXITCODE -ne 0) { throw "installing the voice pack failed" }
+          $out = & dist/SimNightRemote/SimNightRemote.exe --voice-check
+          $out
+          if ($LASTEXITCODE -ne 0 -or "$out" -notmatch "heard back") { throw "the coach's voice doesn't work in the packaged app" }
 
       - name: Smoke test
         shell: pwsh
@@ -45,6 +66,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or "$out" -notmatch "SimNight Remote") { throw "version check failed: $out" }
           & dist/SimNightRemote/SimNightRemote.exe --demo --dry-run --seconds 8 --demo-speed 4 --no-window
           if ($LASTEXITCODE -ne 0) { throw "demo run failed" }
+          # with the coach on: a fault in it prints a line that starts "! coach:". ("! coach voice:"
+          # is expected here, because GitHub's machines have no sound output)
+          $out = & dist/SimNightRemote/SimNightRemote.exe --demo --dry-run --seconds 60 --demo-speed 6 --no-window --coach
+          if ($LASTEXITCODE -ne 0 -or "$out" -match "! coach:") { throw "demo run with the coach failed: $out" }
+          if (Get-ChildItem dist/SimNightRemote -Recurse -Include "*sounddevice*", "*portaudio*", "*pynput*") { throw "microphone or keyboard parts in the friends' app" }
           # with the rig window: it closes itself when --seconds runs out
           $p = Start-Process dist/SimNightRemote/SimNightRemote.exe -ArgumentList "--demo","--dry-run","--seconds","8" -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "rig window run failed ($($p.ExitCode))" }
@@ -127,6 +153,7 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item windows/* dist/SimNightRemote/
+          Copy-Item voice-pack.sha256 dist/SimNightRemote/
           Copy-Item README.md dist/SimNightRemote/README.md
           Compress-Archive -Path dist/SimNightRemote -DestinationPath SimNightRemote-windows.zip
           Get-FileHash SimNightRemote-windows.zip -Algorithm SHA256 |
@@ -134,8 +161,10 @@ jobs:
           Get-Content SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v7
+        continue-on-error: true      # full storage for test builds must not stop a release
         with:
           name: SimNightRemote-windows
+          retention-days: 5
           path: |
             SimNightRemote-windows.zip
             SHA256SUMS.txt
@@ -147,6 +176,20 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: SimNightRemote-windows.zip
+
+      # The voice pack rarely changes, so it has its own release and is only made once
+      - name: Publish the voice pack
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view voice-1 --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create voice-1 SimNight-voice.zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest=false --title "Coach voice pack (optional)" --notes "Optional. Download SimNight-voice.zip once, then double-click Install Coach Voice.bat in the SimNightRemote folder. App updates don't need it again. Voice model: Supertonic 2 by Supertone Inc. (https://huggingface.co/Supertone/supertonic-2), under the OpenRAIL-M licence and its use restrictions. Model that checks the words came out clearly: Moonshine by Useful Sensors (MIT)."
+            if ($LASTEXITCODE -ne 0) { throw "publishing the voice pack failed" }
+          }
+          $global:LASTEXITCODE = 0
 
       - name: Publish release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

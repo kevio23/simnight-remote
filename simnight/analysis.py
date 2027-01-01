@@ -246,6 +246,38 @@ def mini_segments(me: dict, ref: dict, count: int = 60) -> list[float]:
     return out
 
 
+def optimal_lap(best: dict, laps_t: list[list[float]], corners: list[dict]) -> dict | None:
+    """Optimal lap: your fastest time through every corner (corner zones
+    cover the whole lap end to end), added up across all your clean laps
+    with a trace. Also how much your best lap loses in each corner to that."""
+    zones = [(c["n"], c["start"], c["end"]) for c in corners]
+    if not zones:                       # no clear corners: ten equal slices
+        zones = [(f"Part {k + 1}", k * N // 10, (k + 1) * N // 10) for k in range(10)]
+    ts = [t for t in laps_t if t and len(t) == N + 1]
+    if not ts or len(best.get("t") or []) != N + 1:
+        return None
+    zs = []
+    for n, s, e in zones:
+        mine = best["t"][e] - best["t"][s]
+        times = [t[e] - t[s] for t in ts]
+        k = min(range(len(times)), key=times.__getitem__)
+        top = min(times[k], mine)
+        zs.append({"n": n, "best": round(top, 3), "loss": round(mine - top, 3),
+                   "from": k if times[k] < mine else None})
+    return {"time": round(sum(z["best"] for z in zs), 3), "laps": len(ts), "zones": zs}
+
+
+def fastest_by_segment(ts: list[list[float]], count: int = 50) -> list[int]:
+    """For each of `count` equal slices of the lap, the index of the trace
+    (in ts) that went through it quickest."""
+    out = []
+    step = N / count
+    for k in range(count):
+        s, e = int(k * step), int((k + 1) * step)
+        out.append(min(range(len(ts)), key=lambda i: ts[i][e] - ts[i][s]))
+    return out
+
+
 def speed_window(me: dict, ref: dict, corner: dict, pad: int = 10) -> dict:
     s = max(0, corner["start"] - pad)
     e = min(N, corner["end"] + pad)

@@ -27,10 +27,14 @@ import sys
 import time
 from pathlib import Path
 
+if os.environ.get("LOCALAPPDATA"):       # the coach's voice goes in this app's own folder, not the shed PC app's
+    os.environ.setdefault("SIMNIGHT_DATA", str(Path(os.environ["LOCALAPPDATA"]) / "SimNightRemote" / "data"))
+
 from simnight import analysis, credstore, launch, setups
 from simnight.recorder import Recorder
 
 from . import VERSION
+from .coaching import COACH_VARS, Coaching
 
 APP = "SimNightRemote"
 CRED_TARGET = "SimNight/RemoteDriverKey"
@@ -100,7 +104,8 @@ def _clip(v, lo, hi):
 class Driver:
     """Turns telemetry into the two messages the service accepts."""
 
-    def __init__(self, source, key: str | None = None):
+    def __init__(self, source, key: str | None = None, coaching: Coaching | None = None):
+        self.coaching = coaching
         self.source = source
         self.key = key or "dry-run"
         self.session = None
@@ -121,8 +126,12 @@ class Driver:
             self.session = self.source.session()
         self.snap = snap
         self.recorder.feed(snap, self.session)
+        if self.coaching:
+            self.coaching.tick(snap, self.session, self.recorder)
 
     def _on_lap(self, lap: dict) -> None:
+        if self.coaching:
+            self.coaching.on_lap(lap)
         sess = lap["session"]
         self.last_lap = lap["lap_time"]
         payload = lap_payload(lap, sess, account_tag(self.key, sess.get("account")))
@@ -138,15 +147,16 @@ class Driver:
     def ui_state(self) -> dict:
         """What the rig window shows. Built on the telemetry thread, read by the window."""
         s, snap = self.session or {}, self.snap
+        coach = self.coaching.ui() if self.coaching else None
         if not snap:
-            return {"connected": False}
+            return {"connected": False, "coach": coach}
         lv = self.recorder.live()
         cur = lv.get("lap_time")
         delta = None
         if self.best_trace and cur is not None and lv.get("pct") is not None and lv.get("valid"):
             delta = cur - analysis.trace_time_at(self.best_trace, lv["pct"])
         ok, why = setups.check(s.get("setup"))
-        return {"connected": True, "on_track": bool(snap.get("IsOnTrack")),
+        return {"connected": True, "coach": coach, "on_track": bool(snap.get("IsOnTrack")),
                 "track": s.get("track_name") or "", "config": s.get("track_config") or "",
                 "track_id": s.get("track_id"),
                 "car": s.get("car_name") or "", "lap_time": cur, "delta": delta,
@@ -402,6 +412,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-window", action="store_true", help="don't open the rig window (console only)")
     ap.add_argument("--wait", action="store_true", help="wait quietly until iRacing is running, then start")
     ap.add_argument("--auto", dest="wait", action="store_true", help=argparse.SUPPRESS)   # what v0.1.7's helper passes
+    ap.add_argument("--coach", action="store_true", help="switch the live coach on at the start (it's off otherwise)")
+    ap.add_argument("--voice-check", action="store_true", help="check that the coach's natural voice works, then stop")
     ap.add_argument("--version", action="store_true")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
@@ -412,6 +424,9 @@ def main(argv=None) -> int:
     if args.version:
         print(f"SimNight Remote {VERSION}")
         return 0
+    if args.voice_check:
+        from simnight.speech import check
+        return check()
     if args.forget_key:
         credstore.delete(CRED_TARGET)
         print("Key removed from this PC.")
@@ -433,7 +448,7 @@ def main(argv=None) -> int:
                              "add the leaderboard address and your key.")
         if args.wait and sys.platform == "win32":
             from simnight.telemetry.iracing import IRacingSource
-            source = IRacingSource()
+            source = IRacingSource(COACH_VARS)
             lower_priority()
             launch.wait_for_sim(source)
         if not launch.claim(APP):               # two copies would send every lap twice
@@ -468,8 +483,13 @@ def main(argv=None) -> int:
             return 1
         if source is None:
             from simnight.telemetry.iracing import IRacingSource
-            source = IRacingSource()
-    drv = Driver(source, key)
+            source = IRacingSource(COACH_VARS)
+    drv = Driver(source, key, Coaching(load_config, save_config))
+    if args.coach:
+        drv.coaching.press()
+    if sys.platform == "win32" and not args.demo:
+        from .hotkey import start as start_hotkey
+        start_hotkey(drv.coaching.press)
     sender = Sender(url, key, dry_run=args.dry_run)
     if args.no_window:
         try:

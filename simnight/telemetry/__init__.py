@@ -23,6 +23,26 @@ VARS = [
 OFF_TRACK = 0   # irsdk TrkLoc.off_track
 
 
+def _tank_litres(di: dict) -> float | None:
+    size, share = di.get("DriverCarFuelMaxLtr"), di.get("DriverCarMaxFuelPct")
+    if not isinstance(size, (int, float)) or size <= 0:
+        return None
+    return round(size * (share if isinstance(share, (int, float)) and 0 < share <= 1 else 1), 1)
+
+
+def describe_field(info: dict | None) -> dict:
+    """The other cars in the session, by iRacing's car slot: only whether each is
+    in your class and the same car. No names or account details."""
+    di = (info or {}).get("DriverInfo") or {}
+    cars = {d.get("CarIdx"): d for d in di.get("Drivers") or []}
+    me = cars.get(di.get("DriverCarIdx"))
+    if not me:
+        return {}
+    return {i: {"same_class": d.get("CarClassID") == me.get("CarClassID"), "same_car": d.get("CarID") == me.get("CarID")}
+            for i, d in cars.items()
+            if isinstance(i, int) and d is not me and not d.get("CarIsPaceCar") and not d.get("IsSpectator")}
+
+
 def describe_session(info: dict | None) -> dict | None:
     """Pull the bits we need out of iRacing's session info YAML."""
     if not info:
@@ -59,6 +79,9 @@ def describe_session(info: dict | None) -> dict | None:
         "session_types": [str(x.get("SessionType", "")) for x in sessions],
         # which setup is loaded (see setups.py); changes here bump the session
         "setup": read_setup(info),
+        # for the coach's fuel sums: what the tank holds in this session, and fuel weight
+        "fuel_max_l": _tank_litres(di),
+        "fuel_kg_per_l": di.get("DriverCarFuelKgPerLtr"),
         # the iRacing account running the sim. Never stored or sent as-is:
         # the friends' app sends only a keyed fingerprint of it (see simnight_remote)
         "account": di.get("DriverUserID"),
