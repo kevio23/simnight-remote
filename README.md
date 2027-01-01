@@ -67,7 +67,7 @@ The coach compares each corner with your best clean lap, finds the earliest thin
 
 While it's on, the rig window shows the next corner, what to do there, and the three corners worth the most. **V** turns the voice off and on. **H** goes round the leaderboard, head to head and the coach.
 
-Do an out lap and a clean lap first, so it has something to compare with. Tips start about three laps later, and only for things you do lap after lap. It keeps your best eight clean laps for each car and track, so next time it has them from the start.
+Somewhere new it needs about three full laps first, and it says so. Tips are only for things you do lap after lap. It keeps your best eight and latest five clean laps for each car and track, and which tips helped you where, so next time it can start from your first lap. Going off leaves out that corner and the next one, not the whole lap. Where one corner follows quickly after another, its tip comes one corner early.
 
 **Natural voice (optional).** Without this the coach uses Windows' own voice.
 

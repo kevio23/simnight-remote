@@ -186,12 +186,12 @@ class RigWindow:
             w.config(fg=fg)
         if nxt:
             self.tip_where.config(text=f"NEXT: {nxt['n']}  in {nxt['dist']} m")
-            self.tip_title.config(text=cue["title"] if cue else "GOOD HERE")
-            self.tip_why.config(text=f"{cue['why']} You lose about {cue['loss']:.2f}s here." if cue else "Same again.")
+            self.tip_title.config(text=cue["title"] if cue else "GOOD HERE" if c.get("laps", 0) >= 3 else "LEARNING")
+            self.tip_why.config(text=f"{cue['why']} You lose about {cue['loss']:.2f}s here." if cue else "Same again." if c.get("laps", 0) >= 3 else c.get("status") or "")
         else:
             self.tip_where.config(text="")
             self.tip_title.config(text="READY" if c.get("ready") else "SET A CLEAN LAP")
-            self.tip_why.config(text="Tips show as you drive." if c.get("ready")
+            self.tip_why.config(text=(c.get("status") or "Tips show as you drive.") if c.get("ready")
                                 else "Out lap, then one clean lap to compare with. Tips start three laps later.")
         work = c.get("work") or []
         self.work_cap.config(text="CORNERS TO WORK ON" if work else "")

@@ -6,6 +6,9 @@ sent or saved: what the mic hears is held in memory until it's been understood.
 
 The models are a separate download, the voice pack, so updates to the app stay
 small. Without it the coach uses Windows' built-in voice and can't listen.
+
+There's a second, bigger download, the listening pack (Parakeet, by NVIDIA). With it
+she makes about half as many mistakes, and knows racing words. She uses it if it's there.
 """
 from __future__ import annotations
 
@@ -29,8 +32,13 @@ TAKES = 3            # goes at a sentence until every word is clear
 SOFT_END = 0.12      # seconds the last word should take to fade away
 THREADS = 2                # leave the rest of the PC to iRacing
 MIC_RATE = 16000
-MAX_TALK_S = 10            # the mic closes by itself after this long
+MAX_TALK_S = 25            # the mic closes by itself after this long
 MIN_TALK_S = 0.25
+EARS = ("encoder.int8.onnx", "encoder.int8.weights", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt", "bpe.vocab")
+# Said often in a race car and seldom anywhere else, so the listening pack leans towards them
+RACING_WORDS = """understeer|oversteer|hairpin|inside front|inside rear|wheelspin|short shift|trail brake|trail braking|brake bias|apex|
+late apex|brake marker|backmarker|chicane|marbles|lock up|locking up|slipstream|undercut|double stint|kerb|turn in|ABS|traction control|
+rotation|mid corner|lift and coast|brake release|off the brake|throttle|downshift|minimum speed|tyres|box this lap|delta""".replace("\n", "").split("|")
 
 
 def pack_dir() -> Path | None:
@@ -41,6 +49,13 @@ def pack_dir() -> Path | None:
         if (p / "speak" / "vocoder.int8.onnx").is_file() and (p / "listen" / "tokens.txt").is_file():
             return p
     return None
+
+
+def ears_dir() -> Path | None:
+    """Where the better listening pack is, if it's been installed."""
+    places = [Path(os.environ["SIMNIGHT_LISTENING"])] if os.environ.get("SIMNIGHT_LISTENING") else [
+        DATA_DIR.parent / "listening", DATA_DIR / "listening"]
+    return next((p for p in places if all((p / f).is_file() for f in EARS)), None)
 
 
 def sentences(text: str) -> list[str]:
@@ -297,11 +312,12 @@ class Listener:
     """Press, talk, let go. Works on its own thread; the words come back through
     `words()` so nothing here ever holds up telemetry."""
 
-    def __init__(self, pack: Path, mic=None, recogniser=None):
-        self.pack = pack
+    def __init__(self, pack: Path, mic=None, recogniser=None, ears: Path | None = None):
+        self.pack, self.ears = pack, ears     # ears: the listening pack, if there is one
         self.mic = mic or Mic()
         self._rec = recogniser
         self._cv = threading.Condition()
+        self._loading = threading.Lock()
         self._held = False
         self._results: list = []
         self._thread = None
@@ -310,6 +326,21 @@ class Listener:
     def _load(self):
         if self._rec is None:
             import sherpa_onnx as s
+            if self.ears:
+                try:
+                    d = self.ears
+                    words = DATA_DIR / "racing-words.txt"
+                    words.parent.mkdir(parents=True, exist_ok=True)
+                    words.write_text("\n".join(RACING_WORDS) + "\n", encoding="utf-8")
+                    self._rec = s.OfflineRecognizer.from_transducer(
+                        encoder=str(d / "encoder.int8.onnx"), decoder=str(d / "decoder.int8.onnx"),
+                        joiner=str(d / "joiner.int8.onnx"), tokens=str(d / "tokens.txt"), model_type="nemo_transducer",
+                        decoding_method="modified_beam_search", hotwords_file=str(words), hotwords_score=2.0,
+                        modeling_unit="bpe", bpe_vocab=str(d / "bpe.vocab"), num_threads=THREADS)
+                    return self._rec
+                except Exception as e:           # she can still listen the lighter way
+                    print(f"! listening pack: {e}")
+                    self.ears = None
             d = self.pack / "listen"
             self._rec = s.OfflineRecognizer.from_moonshine(
                 preprocessor=str(d / "preprocess.onnx"), encoder=str(d / "encode.int8.onnx"),
@@ -317,6 +348,23 @@ class Listener:
                 cached_decoder=str(d / "cached_decode.int8.onnx"),
                 tokens=str(d / "tokens.txt"), num_threads=THREADS)
         return self._rec
+
+    def warm(self) -> None:
+        """Load it now, so the first question doesn't wait for it."""
+        if self.ears:
+            threading.Thread(target=self._warm, daemon=True).start()
+
+    def _warm(self) -> None:
+        with self._loading:
+            try:
+                self._load()
+            except Exception as e:
+                print(f"! engineer listening: {e}")
+
+    def unload(self) -> None:
+        """The coach is off: give back the memory the big one uses."""
+        if self.ears:
+            self._rec = None
 
     @property
     def listening(self) -> bool:
@@ -347,7 +395,8 @@ class Listener:
         if len(x) < MIC_RATE * MIN_TALK_S or np.abs(x).max() < 0.003:
             return ""
         x = x / np.abs(x).max() * 0.9
-        rec = self._load()
+        with self._loading:
+            rec = self._load()
         st = rec.create_stream()
         st.accept_waveform(MIC_RATE, x)
         rec.decode_stream(st)
@@ -397,6 +446,17 @@ def check() -> int:
     t2 = time.monotonic()
     heard = ears.understand(to_mic(x, rate))
     print(f"  spoke {len(x) / rate:.1f}s of speech in {t2 - t:.1f}s, heard back: {heard}")
+    big = ears_dir()
+    print(f"  listening pack: {big or 'not installed'}")
+    if big:
+        lis = Listener(pack, ears=big)
+        t = time.monotonic()
+        lis._load()
+        t2 = time.monotonic()
+        again = lis.understand(to_mic(x, rate))
+        print(f"  listening pack loaded in {t2 - t:.1f}s, took {time.monotonic() - t2:.1f}s, understood: {again}")
+        if not lis.ears or clear(line, again) != 1.0:
+            return 1
     return 0 if clear(line, heard) == 1.0 else 1
 
 

@@ -180,6 +180,7 @@ def test_follow_up_questions():
     assert "corner one on my map" in talk.answer("corner", i)
     i["said"] = "and turn 9?"
     assert "only count one corner on" in talk.answer("corner", i)
+    i["said"] = "am I in the ABS too much?"
     assert "hardly touching" in talk.answer("abs", i)
     assert talk.answer("else", i).startswith("That's the lot")
 
