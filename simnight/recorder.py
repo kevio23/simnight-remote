@@ -11,7 +11,7 @@ import bisect
 import math
 from typing import Callable
 
-from . import analysis
+from . import analysis, technique
 from .telemetry import OFF_TRACK
 
 PENDING_TIMEOUT = 2.5   # seconds to wait for iRacing to post the official time
@@ -76,7 +76,8 @@ class Recorder:
     def _sample(self, s: dict, pct: float, t_lap: float) -> tuple:
         return (pct, t_lap, s.get("Speed") or 0.0, s.get("Throttle") or 0.0,
                 s.get("Brake") or 0.0, float(s.get("Gear") or 0),
-                s.get("SteeringWheelAngle") or 0.0, self.x, self.y)
+                s.get("SteeringWheelAngle") or 0.0, self.x, self.y,
+                s.get("BrakeABSactive"), s.get("RPM"), s.get("YawRate"))      # for the coach only, not stored
 
     def _cross_line(self, a: dict, b: dict, session: dict) -> None:
         # interpolate the exact moment the car crossed the line
@@ -143,6 +144,7 @@ class Recorder:
             "off_tracks": p["off_tracks"],
             "clean": incidents == 0 and p["off_tracks"] == 0,
             "trace": trace,
+            "extra": technique.extras(p["samples"]),
             "session_type": stype,
             "setup": p["setup"],
             "setup_changed": p["setup_changed"],

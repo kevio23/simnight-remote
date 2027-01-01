@@ -5,10 +5,13 @@ it only shows what the app already has, refreshing a few times a second.
 
     F11  full screen on the monitor the window is on      Esc  leave full screen
     T    switch the board between Tonight and All time
-    H    switch between the leaderboard and head to head
+    H    leaderboard, head to head, and the coach when it's on
+    C    live coach on or off (Ctrl+Alt+C does it while iRacing has the screen)
+    V    the coach's voice on or off
 """
 from __future__ import annotations
 
+import itertools
 import time
 import tkinter as tk
 
@@ -45,6 +48,11 @@ class RigWindow:
         self.root.bind("<T>", lambda e: self.toggle_period())
         self.root.bind("<h>", lambda e: self.toggle_view())
         self.root.bind("<H>", lambda e: self.toggle_view())
+        if self.drv.coaching:
+            for k, fn in (("c", self.drv.coaching.press), ("v", self.drv.coaching.next_voice)):
+                self.root.bind(f"<{k}>", lambda e, fn=fn: fn())
+                self.root.bind(f"<{k.upper()}>", lambda e, fn=fn: fn())
+        self.was_on = False
         self.root.bind("<Configure>", self._resized)
         self.fonts = {}
         self._build()
@@ -123,6 +131,11 @@ class RigWindow:
                                   font=self._font("btn", 11), padx=10)
         self.view_btn._font_name = "btn"
         self.view_btn.pack(side="right", padx=(0, 8))
+        self.coach_btn = tk.Button(head, text="COACH OFF  (C)", bg=BG, fg=ACCENT, relief="flat",
+                                   command=lambda: self.drv.coaching and self.drv.coaching.press(),
+                                   activebackground=LINE, activeforeground=ACCENT, font=self._font("btn", 11), padx=10)
+        self.coach_btn._font_name = "btn"
+        self.coach_btn.pack(side="right", padx=(0, 8))
         table = tk.Frame(right, bg=PANEL)
         table.pack(fill="both", expand=True, padx=16, pady=(0, 12))
         self.table = table
@@ -138,6 +151,57 @@ class RigWindow:
         self.board_note = self._label(right, "small", 12, DIM, "normal", wraplength=700, justify="left")
         self.board_note.pack(anchor="w", padx=16, pady=(0, 12))
         self._build_h2h(right)
+        self._build_coach(right)
+
+    def _build_coach(self, right):
+        """The next corner and what to change there, big enough to catch at a glance."""
+        f = self.coach_frame = tk.Frame(right, bg=PANEL)
+        self.tip_box = tk.Frame(f, bg=BG)
+        self.tip_box.pack(fill="x", padx=16)
+        self.tip_where = self._label(self.tip_box, "mid", 16, anchor="w")
+        self.tip_where.pack(fill="x", padx=16, pady=(12, 0))
+        self.tip_title = self._label(self.tip_box, "tip", 34, anchor="w", justify="left", wraplength=600)
+        self.tip_title.pack(fill="x", padx=16)
+        self.tip_why = self._label(self.tip_box, "why", 15, weight="normal", anchor="nw", justify="left", wraplength=600)
+        self.tip_why.pack(fill="x", padx=16, pady=(2, 14))
+        self.work_cap = self._label(f, "cap", 11, DIM, anchor="w")
+        self.work_cap.pack(fill="x", padx=16, pady=(12, 0))
+        self.work = []
+        for _ in range(3):
+            t = self._label(f, "rowsm", 14, TEXT, anchor="w", justify="left", wraplength=640)
+            t.pack(fill="x", padx=16, pady=(4, 0))
+            self.work.append(t)
+        self.coach_note = self._label(f, "small", 11, DIM, "normal", anchor="w", justify="left", wraplength=640)
+        self.coach_note.pack(fill="x", padx=16, pady=(10, 12), side="bottom")
+
+    def _coach(self, u):
+        c = u.get("coach") or {}
+        self.board_title.config(text="LIVE COACH")
+        nxt = c.get("next") if u.get("on_track") else None
+        cue = nxt and nxt["cue"]
+        bg, fg = (ACCENT, BG) if cue else (BG, TEXT)
+        for w in (self.tip_box, self.tip_where, self.tip_title, self.tip_why):
+            w.config(bg=bg)
+        for w in (self.tip_where, self.tip_title, self.tip_why):
+            w.config(fg=fg)
+        if nxt:
+            self.tip_where.config(text=f"NEXT: {nxt['n']}  in {nxt['dist']} m")
+            self.tip_title.config(text=cue["title"] if cue else "GOOD HERE")
+            self.tip_why.config(text=f"{cue['why']} You lose about {cue['loss']:.2f}s here." if cue else "Same again.")
+        else:
+            self.tip_where.config(text="")
+            self.tip_title.config(text="READY" if c.get("ready") else "SET A CLEAN LAP")
+            self.tip_why.config(text="Tips show as you drive." if c.get("ready")
+                                else "Out lap, then one clean lap to compare with. Tips start three laps later.")
+        work = c.get("work") or []
+        self.work_cap.config(text="CORNERS TO WORK ON" if work else "")
+        for lab, w in itertools.zip_longest(self.work, work):
+            lab.config(text=f"{w['n']}   {w['title'].capitalize().replace('abs', 'ABS')}   +{w['loss']:.2f}s" if w else "")
+        voice = ("No voice on this PC, so tips only show here." if not c.get("voice_ok") else
+                 "Voice on (V)." if c.get("voice") else "Voice off (V).")
+        if c.get("voice_ok") and not c.get("natural"):
+            voice += " For the natural voice, see the README."
+        self.coach_note.config(text=voice + " Coached from your own laps, on this PC only.")
 
     H2H_ROWS = (("best", "BEST TONIGHT"), ("gap", "GAP"), ("last", "LAST LAP"), ("avg", "CLEAN AVG"),
                 ("spread", "SPREAD"), ("clean", "CLEAN LAPS"), ("pb", "ALL-TIME PB"),
@@ -185,6 +249,9 @@ class RigWindow:
         self._scale = scale
         for w in self.root.winfo_children():
             self._rescale(w, scale)
+        side = max(240, int(event.width * 6 / 11) - 90)          # the right hand panel
+        for w in (self.tip_title, self.tip_why, *self.work, self.coach_note):
+            w.config(wraplength=side)
 
     def _rescale(self, w, scale):
         name = getattr(w, "_font_name", None)
@@ -196,7 +263,24 @@ class RigWindow:
 
     # ---------------------------------------------------------- updates
     def toggle_view(self):
-        self.view = "h2h" if self.view == "board" else "board"
+        views = ["board", "h2h"] + (["coach"] if self.was_on else [])
+        self.show_view(views[(views.index(self.view) + 1) % len(views)] if self.view in views else "board")
+
+    def show_view(self, view):
+        if self.view == "coach":
+            self.coach_frame.pack_forget()
+            self.show_board()
+        if view == "coach":
+            if self.view == "h2h":
+                self.show_view("board")
+            self.view = view
+            self.period_btn.pack_forget()
+            self.table.pack_forget()
+            self.board_note.pack_forget()
+            self.coach_frame.pack(fill="both", expand=True, pady=(0, 4))
+            self.refresh(once=True)
+            return
+        self.view = view
         if self.view == "h2h":
             self.period_btn.pack_forget()
             self.table.pack_forget()
@@ -206,12 +290,15 @@ class RigWindow:
             self.body.columnconfigure(1, weight=8, uniform="c")
         else:
             self.h2h_frame.pack_forget()
-            self.period_btn.pack(side="right", before=self.view_btn)
-            self.table.pack(fill="both", expand=True, padx=16, pady=(0, 12))
-            self.board_note.pack(anchor="w", padx=16, pady=(0, 12))
+            self.show_board()
             self.body.columnconfigure(0, weight=5, uniform="c")
             self.body.columnconfigure(1, weight=6, uniform="c")
         self.refresh(once=True)
+
+    def show_board(self):
+        self.period_btn.pack(side="right", before=self.view_btn)
+        self.table.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+        self.board_note.pack(anchor="w", padx=16, pady=(0, 12))
 
     def toggle_period(self):
         self.period = "all" if self.period == "night" else "night"
@@ -220,7 +307,17 @@ class RigWindow:
     def refresh(self, once=False):
         try:
             self._live(self.drv.ui)
-            if self.view == "h2h":
+            on = bool((self.drv.ui.get("coach") or {}).get("on"))
+            self.coach_btn.config(text="COACH ON  (C)" if on else "COACH OFF  (C)", fg=GREEN if on else ACCENT)
+            if on != self.was_on:             # show the coach when it's switched on; H goes back to the board
+                self.was_on = on
+                if on or self.view == "coach":
+                    self.show_view("coach" if on else "board")
+                return self.root.after(REFRESH_MS, self.refresh) if not once else None
+            if self.view == "coach":
+                self.view_btn.config(text="LEADERBOARD  (H)")
+                self._coach(self.drv.ui)
+            elif self.view == "h2h":
                 self._h2h(self.drv.ui)
             else:
                 self._board(self.drv.ui)

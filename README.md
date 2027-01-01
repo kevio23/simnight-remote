@@ -8,6 +8,7 @@ This small app runs on your own sim PC while you drive iRacing. It sends your la
 - It sends small messages **out** over HTTPS to the host's leaderboard address and nothing else: a live update about every 3 seconds, and each lap when you finish it, with the lap's telemetry trace (time, speed, throttle, brake, gear, steering and your car's position round the track, about 50 KB a lap) so the host's screens can compare you corner by corner. Every 10 seconds it also fetches the leaderboard for its rig window (the same board the viewer page shows).
 - It **listens on no port**, so nothing on the internet can connect to your PC through it. You don't need to change your router or firewall.
 - It never asks for your iRacing login. It doesn't read iRacing's memory, change anything in iRacing, or update itself.
+- It has an optional **live coach** that talks you through the corners. It works from your own laps, on your PC only, and sends nothing. There's no microphone support in the app, so it can't hear you.
 - It runs at below-normal priority so it never takes time from iRacing. If your internet drops, it keeps quiet and tries again.
 - No admin rights needed.
 
@@ -55,6 +56,36 @@ The app opens a window with your current lap, live gap to your best this session
 
 If you turned on Start With iRacing, just start iRacing. Otherwise double-click `SimNightRemote.exe`, then start iRacing. Each lap shows up in the window as "sent to the leaderboard" or "not counted" with the reason.
 
+## Live coach (optional)
+
+The coach compares each corner with your best clean lap, finds the earliest thing that's costing you time, and tells you what to change before you get there next time. It reads the whole corner: a slow exit is usually caused on the way in, so that's what it coaches. It only suggests getting on the power sooner when the car had already turned as far as on your best lap.
+
+**It's off every time the app starts.** Switch it on or off with:
+
+- **Ctrl+Alt+C**, which works while iRacing has the screen
+- **C**, or the **COACH** button, in the rig window
+
+While it's on, the rig window shows the next corner, what to do there, and the three corners worth the most. **V** turns the voice off and on. **H** goes round the leaderboard, head to head and the coach.
+
+Do an out lap and a clean lap first, so it has something to compare with. Tips start about three laps later, and only for things you do lap after lap. It keeps your best eight clean laps for each car and track, so next time it has them from the start.
+
+**Natural voice (optional).** Without this the coach uses Windows' own voice.
+
+1. Download `SimNight-voice.zip` (about 190 MB) from the [voice-1 release](../../releases/tag/voice-1).
+2. Close SimNight Remote and double-click `Install Coach Voice.bat`. It checks each file against known fingerprints first.
+3. Start the app again and switch the coach on.
+
+**Good to know**
+
+- Corner numbers are the app's own count, not the track's official ones.
+- iRacing doesn't tell apps when traction control cuts in or where you are across the road, so tips about those say "likely" or "I think".
+- It stays quiet when a car is beside you. It isn't a spotter.
+- With the natural voice it uses about 450 MB of memory while it's on, and no graphics card.
+
+**Security impact: low.** It opens no port and makes no new connection. Ctrl+Alt+C is registered with Windows as one hotkey, so the app doesn't watch your other keys. **To undo:** switch it off. To remove everything it kept, delete `%LOCALAPPDATA%\SimNightRemote\laps` and `%LOCALAPPDATA%\SimNightRemote\voice`.
+
+The voice comes from [Supertonic](https://github.com/supertone-inc/supertonic) (OpenRAIL-M, which bans harmful uses such as deception) and its words are checked with [Moonshine](https://github.com/usefulsensors/moonshine) (MIT), both run by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). It isn't a copy of a real person.
+
 ## Start with iRacing (optional)
 
 - **Turn on:** double-click `Start With iRacing - ON.bat`, after you've opened the app once and added your key.
@@ -74,4 +105,4 @@ If Windows Security removes the app, leave Defender on, check that your download
 
 ## What's in this repo
 
-Only the friends' app. It holds no keys, passwords, addresses or personal details. The host's leaderboard address and your key come from the host privately and are never part of this code. The app reads iRacing with [pyirsdk](https://pypi.org/project/pyirsdk/) (iRacing's official telemetry SDK) and sends with [aiohttp](https://pypi.org/project/aiohttp/), both pinned to exact versions in `requirements.txt`.
+Only the friends' app. It holds no keys, passwords, addresses or personal details. The host's leaderboard address and your key come from the host privately and are never part of this code. The app reads iRacing with [pyirsdk](https://pypi.org/project/pyirsdk/) (iRacing's official telemetry SDK) sends with [aiohttp](https://pypi.org/project/aiohttp/) and speaks with [sherpa-onnx](https://pypi.org/project/sherpa-onnx/), all pinned to exact versions in `requirements.txt`.
