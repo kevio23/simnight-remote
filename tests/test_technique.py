@@ -19,7 +19,7 @@ def ramp(i, a, b, x, y):
 
 def lap(on=440, peak=0.9, ease=462, off=495, vmin=30.0, pick=505, full=530, lock=1.0, dip=False, shift=0,
         lag=0.0, abs_=(), spin=(), unwind=530,
-        push=False, catch=(), turn=470, late=None, hands=20, again=()):
+        push=False, catch=(), turn=470, late=None, hands=20, again=(), shift_at=446, low=3.0, saw=()):
     """One lap with one corner. Speeds are made to fit what the pedals do."""
     tr = {k: [] for k in ("t", "speed", "throttle", "brake", "gear", "steer", "x", "y")}
     ab, rpm, yaw = [], [], []
@@ -33,6 +33,8 @@ def lap(on=440, peak=0.9, ease=462, off=495, vmin=30.0, pick=505, full=530, lock
         v = 70.0 if i <= on else ramp(i, on, off + shift, 70, vmin) if i <= off + shift else \
             vmin if i <= pick else ramp(i, pick, 700 + lag, vmin, 60)
         st = lock * (ramp(i, turn, turn + hands, 0, 1) if i < turn + hands else 1.0 if i <= pick else ramp(i, pick, unwind, 1, 0))
+        if saw and saw[0] <= i <= saw[1]:
+            st *= 0.6
         turning = min(st, 1.0) if not push else min(st, 0.75)
         if catch and catch[0] <= i <= catch[1]:               # the rear steps out and gets caught
             st, turning = -0.4, 1.2
@@ -41,7 +43,7 @@ def lap(on=440, peak=0.9, ease=462, off=495, vmin=30.0, pick=505, full=530, lock
         elif late and i < late[2]:
             turning = max(turning, late[3] if len(late) > 3 else 1.0)
         yaw.append(-turning * v / 60)                         # signs the other way round must not matter
-        for k, x in zip(tr, (0, v, th, br, 3.0, st, 0, 0)):
+        for k, x in zip(tr, (0, v, th, br, 4.0 if i < shift_at or i > 560 else low, st, 0, 0)):
             tr[k].append(x)
         ab.append(1.0 if abs_ and abs_[0] <= i <= abs_[1] else 0.0)
         rpm.append(v * 100 * (1.12 if spin and spin[0] <= i <= spin[1] else 1.0))
@@ -76,6 +78,10 @@ def coach(ref=None, n=3, went_off=None, skip=(), **fault):
     ({"lag": 40, "catch": (510, 518)}, "catch_power", "throttle"),
     ({"on": 434, "again": (444, 450), "vmin": 29}, "brake_twice", "brake once"),
     ({"vmin": 27.5, "push": True, "lock": 1.3, "hands": 6}, "fast_hands", "tiny bit of steering"),
+    ({"lock": 0.8, "lag": 40, "full": 545, "unwind": 545}, "more_steer", "before you touch the throttle"),
+    ({"shift_at": 462, "late": (0.7, 505, 530, 1.0), "unwind": 540, "full": 548, "lag": 30, "pick": 515}, "shift_late", "downshifts"),
+    ({"low": 2.0, "spin": (506, 540), "lag": 40}, "lower_gear", "third gear, not second"),
+    ({"vmin": 28, "saw": (484, 488)}, "turn_twice", "turn in once"),
     ({"vmin": 28}, "line", "I think"),
 ])
 def test_names_the_cause(fault, key, words):
@@ -111,6 +117,21 @@ def test_braking_as_you_turn_in_is_never_a_silly_distance():
         assert min(spots) >= 10 and ("NOT" in cue["title"]) == (len(spots) == 2), cue["title"]
 
 
+def test_more_steering_is_never_the_tip_when_a_tyre_is_sliding():
+    for extra in ({"push": True, "lock": 0.9}, {"abs_": (440, 492)}, {"catch": (484, 490)}):
+        cue, _ = coach(**{"lock": 0.8, "lag": 40, "full": 545, "unwind": 545, "vmin": 28, **extra})
+        assert not cue or "more_steer" not in [c["key"] for c in [cue, *cue["also"]]], extra
+    cue, _ = coach(lock=0.8, lag=40, full=545, unwind=545, went_off="in")
+    assert not cue or cue["key"] != "more_steer"
+
+
+def test_between_gears_does_not_count_as_a_gear():
+    t, x = lap()
+    t["gear"][446:448] = [0.0, 0.0]
+    m = technique.measure(t, CORNER, x)
+    assert m["gear"] == 3 and m["shift"] == 448
+
+
 def test_wheelspin_needs_engine_speed():
     t, _ = lap()
     assert technique.wheelspin(t, None) is None
@@ -126,7 +147,9 @@ def test_extras_average_the_flicker():
 
 
 def test_lines_are_sayable():
-    for fault in ({"on": 436}, {"peak": 0.65, "on": 438}, {"abs_": (440, 490), "vmin": 28}):
+    for fault in ({"on": 436}, {"peak": 0.65, "on": 438}, {"abs_": (440, 490), "vmin": 28}, {"low": 2.0, "spin": (506, 540), "lag": 40},
+                  {"lock": 0.8, "lag": 40, "full": 545, "unwind": 545},
+                  {"shift_at": 462, "late": (0.7, 505, 530, 1.0), "unwind": 540, "full": 548, "lag": 30, "pick": 515}):
         for line in tip_lines(coach(**fault)[0]):
             assert not any(ch.isdigit() or ch in "%{}" for ch in line) and "ABS" not in line
             assert len(line.split()) < 24

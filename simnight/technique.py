@@ -33,6 +33,7 @@ from .talk import many
 
 OFF = 0.05            # a pedal below this is released
 SPIN = 0.05           # driven wheels this much faster than the road = spinning up
+GEARS = dict(enumerate("first second third fourth fifth sixth seventh eighth".split(), 1))
 MIN_PHASE = 0.03      # seconds lost in one part of a corner worth explaining
 BEHIND = 0.05         # share of the corner's turning still to do, more than the reference
 
@@ -43,6 +44,7 @@ LEADS_TO = {
     "soft_brake": {"brake_early", "fast_in", "release_late", "abs_turn"},
     "brake_late": {"fast_in", "release_late", "abs", "abs_turn", "push", "lock", "turned_late", "power_early"} | POWER,
     "fast_in": {"release_late", "abs_turn", "push", "lock", "turned_late", "power_early"} | POWER,
+    "shift_late": {"release_late", "push", "more_steer", "lock", "turned_late", "power_early"} | POWER,
     "brake_twice": {"brake_early", "fast_in", "release_late", "release_early", "abs_turn"},
     "abs": {"release_late"},
     "abs_turn": {"abs", "release_late", "push", "lock", "turned_late", "power_early"} | POWER,
@@ -53,6 +55,8 @@ LEADS_TO = {
     "fast_hands": {"push", "catch_entry", "lock", "turned_late", "power_early"} | POWER,
     "push": {"lock", "turned_late", "power_early"} | POWER,
     "lock": {"turned_late"} | POWER,
+    "turn_twice": {"more_steer", "push", "lock", "turned_late", "power_early"} | POWER,
+    "more_steer": {"turned_late", "power_early"} | POWER,
     "power_early": {"push", "lock", "turned_late", "catch_power", "spin"} | POWER,
     "turned_late": {"lock", "catch_power", "spin"} | POWER,
     "catch_power": {"spin"} | POWER,
@@ -60,6 +64,9 @@ LEADS_TO = {
     "lift": {"late_throttle", "slow_ramp", "unwind"},
     "brake_early": {"coast"},
 }
+for _k in ("brake_late", "fast_in", "abs_turn", "turn_early", "release_late", "release_early", "catch_entry", "fast_hands", "push"):
+    LEADS_TO[_k].add("more_steer")        # not turning it enough is only the root when nothing before it was wrong
+LEADS_TO["lower_gear"] = {"spin", "catch_power"} | POWER
 ORDER = list(LEADS_TO)[:-1]               # round the corner, start to finish
 # Tips that ask for more speed. Dropped where you've just gone off, or where trying one made you slower.
 BRAVER = {"brake_early", "release_late", "late_throttle", "slow_ramp", "line", "rival"}
@@ -205,7 +212,7 @@ def measure(tr: dict, c: dict, ex: dict | None = None, spin: list[float] | None 
     slow = min(range(lo, hi + 1), key=sp.__getitem__)
     out = {"slow": slow, "vmin": sp[slow] * 3.6, "on": None, "peak": None, "ease": None, "off": None,
            "abs_s": None, "abs_turn_s": None, "abs_at": None, "spin": None, "spin_s": None, "lift": None,
-           "push": None, "catch": None, "catch_on": None, "again": None, "rel_s": None, "dip": None, "hands_s": None, "ready": None, "v_turn": None,
+           "push": None, "catch": None, "catch_on": None, "again": None, "rel_s": None, "dip": None, "hands_s": None, "ready": None, "shift": None, "gear": None, "sawing": None, "v_turn": None,
            **{k: None for k in ("r_pick", "r_at_slow", "r_at_pick", "r_at_full", "s_at_pick", "s_at_full")}}
     on = _brake_start(tr, ap, s)
     if on is not None:
@@ -224,6 +231,11 @@ def measure(tr: dict, c: dict, ex: dict | None = None, spin: list[float] | None 
             low = min(low, br[i])
             dip = max(dip, min(high, br[i]) - low)
         out.update(on=on, peak=br[top], ease=ease, off=off, rel_s=t[off] - t[ease], dip=dip)
+        # the first gear down, and the lowest one used. 0 is between gears
+        gears = [(i, tr["gear"][i]) for i in range(on, e + 1) if (tr["gear"][i] or 0) >= 1]
+        if gears:
+            out["shift"] = next((i for i, g in gears if g < gears[0][1]), None)
+            out["gear"] = min(g for i, g in gears if i <= max(slow, out["off"]) + 10)
     lock = max(st[max(s, slow - 15):min(e, slow + 10) + 1])
     out["lock"] = lock
     # where you start turning: braking points are given as metres before it
@@ -233,6 +245,13 @@ def measure(tr: dict, c: dict, ex: dict | None = None, spin: list[float] | None 
         begin = out["turn"]
         while begin > s and st[begin - 1] < st[begin] and st[begin] > lock * 0.1:
             begin -= 1
+        # turned, backed off, and turned again before the steering was fully on: how big the dip was
+        peak_at = max(range(out["turn"], min(e, slow + 10) + 1), key=st.__getitem__)
+        high, saw = 0.0, 0.0
+        for i in range(out["turn"], peak_at + 1):
+            high = max(high, st[i])
+            saw = max(saw, high - st[i])
+        out["sawing"] = saw / lock
         out["hands_s"] = None if full_on is None else t[full_on] - t[begin]
     first = out["off"] if on is not None else max(s, slow - 10)
     pick = next((i for i in range(first, e) if th[i] >= 0.2 and br[i] < OFF and min(th[i:min(e, i + 3) + 1]) >= 0.1), None)
@@ -414,6 +433,7 @@ def explain(me: dict, ref: dict, ph: dict, m_per_bin: float, loss: float, often=
     sliding_ = (push or 0) >= 0.15 and push > (ref.get("push") or 0) + 0.05 and often(lambda m: (m["push"] or 0) >= 0.1)
     lifts = me.get("lift") is not None and often(lambda m: m["lift"] is not None) and ref.get("lift") is None
     trouble = bool(under or sliding_ or lifts or off in ("power", "in"))
+    trouble_in = off == "in"                     # it ran wide on the way in: more steering isn't the answer
 
     # ---- on the way in
     ab, turn = me.get("abs_s"), me.get("abs_turn_s")
@@ -445,8 +465,17 @@ def explain(me: dict, ref: dict, ph: dict, m_per_bin: float, loss: float, often=
         add("in", 1.1, "brake_twice", "BRAKE ONCE", "brake once, hard at first, then only ever ease off", "one push of the brake",
             f"You push the brake, ease off about {_pct(me['dip'])}, then push it again. {{ref}} does it in one go.",
             "Easing off and going again usually means you started too soon, or you weren't sure of the speed. Hit it once, then let it "
-            "fade in one long release. Look at the spot where you want to be off the brake, not where you start. Once that's tidy, "
+            "fade in one long release. If you do have to brake again while it's turning, take some steering off first. Look at the spot where you want to be off the brake, not where you start. Once that's tidy, "
             "you can start a few metres later.")
+    shift = later("shift")
+    if shift is not None and 10 <= shift - max(0, on or 0) <= 150 and me.get("gear") == ref.get("gear") and (under or sliding_) \
+            and not (catch or 0) >= 0.1 and often(lambda m: m["shift"] is not None and (m["shift"] - ref["shift"]) * m_per_bin >= 5):
+        d = _step(shift - max(0, on or 0))
+        add("in", 0.95, "shift_late", f"DOWNSHIFT {d} M SOONER", f"start your downshifts {_metres(d)} sooner, and let the engine help it turn",
+            "downshift a touch sooner", f"Your first downshift is {_metres(shift)} later than {{ref}}, and the car turns less after it.",
+            "Go down a gear as soon as you're on the brake and the revs allow it. Engine braking slows the rear wheels, and that helps "
+            "the car turn without more steering. Space the shifts out, and finish them before you ease off the brake. If the rear "
+            "feels loose, you've gone down too soon, so wait a touch.", sure=False)
     hot = me["v_turn"] - ref["v_turn"] if both("v_turn") else 0
     if hot >= 4 and trouble and not (on is not None and on >= 8) and often(lambda m: m["v_turn"] is not None and m["v_turn"] - ref["v_turn"] >= 2.5):
         add("in", 1.1, "fast_in", "SLOWER IN", f"be about {round(hot)} km/h slower when you turn in, and let it turn", "a bit slower in",
@@ -501,7 +530,7 @@ def explain(me: dict, ref: dict, ph: dict, m_per_bin: float, loss: float, often=
         add("mid", 1.0, "coast", "DON'T COAST", "don't coast, let the brake off slower so it lasts to the apex", "no coasting",
             f"You're on neither pedal for about {_secs(me['coast'])}, and {{ref}} had "
             + (f"about {_secs(ref['coast'])}." if ref["coast"] >= 0.05 else "almost none."),
-            "Let the brake last a bit longer, right to the apex. Fill the gap with brake, not with early throttle, because "
+            "Let the brake last a bit longer, right to the apex. A brush is enough, about 5%. Fill the gap with brake, not with early throttle, because "
             "the brake is what keeps the nose turning. Coasting means you slowed down too early.")
     if both("hands_s") and ref["hands_s"] >= 0.3 and me["hands_s"] <= ref["hands_s"] * 0.6 and ref["hands_s"] - me["hands_s"] >= 0.15 \
             and (sliding_ or under or (me["lock"] >= ref["lock"] * 1.15 and slower > -1) or ((catch or 0) >= 0.15 and not me.get("catch_on"))) \
@@ -511,6 +540,12 @@ def explain(me: dict, ref: dict, ph: dict, m_per_bin: float, loss: float, often=
             "The tyres don't get time to load up, so they slide.",
             "Make the first bit of steering tiny, a few car lengths before the real turn. That leans the car onto the outside tyres. "
             "Then wind the rest on as the brake comes off, at the same rate. Slow hands going in. Save quick hands for catching a slide.")
+    if (me.get("sawing") or 0) >= 0.15 and (ref.get("sawing") or 0) < 0.08 and not (catch or 0) >= 0.1 \
+            and often(lambda m: (m["sawing"] or 0) >= 0.1):
+        add("mid", 1.15, "turn_twice", "TURN IN ONCE", "turn in once, with one long smooth turn of the wheel", "one turn of the wheel",
+            f"You turn in, take about {_pct(me['sawing'])} of the steering back off, then turn again. {{ref}} does it in one go.",
+            "Every time you back off, the front lets go of the corner and has to load up again. Pick the apex before you turn, and wind the "
+            "steering on in one long, slow movement as the brake comes off. Like pouring from one cup into the other.")
     if sliding_:
         add("mid", 1.15, "push", "FRONT'S SLIDING", "less steering, the front's sliding, so wait for it to bite",
             "less steering, the front's sliding",
@@ -536,6 +571,15 @@ def explain(me: dict, ref: dict, ph: dict, m_per_bin: float, loss: float, often=
             "and not going any faster.",
             "If you add steering and it doesn't turn any more, the front tyres are past their best. Take a little lock off, "
             "keep a touch of brake on as you turn in, and wait for the nose to come round.", sure=False)
+
+    if under and ref["lock"] > 0.1 and me["lock"] <= ref["lock"] * 0.9 and often(lambda m: m["lock"] <= ref["lock"] * 0.94) \
+            and not ((push or 0) >= 0.1 or abs_turning or (catch or 0) >= 0.1 or trouble_in):
+        add("mid", 1.1, "more_steer", "TURN IT MORE, THEN POWER", "add a bit more steering in the middle, just before you touch the throttle",
+            "a bit more steering in the middle",
+            f"You use {min(99, round((1 - me['lock'] / ref['lock']) * 100))}% less steering than {{ref}}, and the front isn't sliding, so it's got more turn in it.",
+            "Finish the turning first. Wind on a little more, smoothly, as the last of the brake comes off, and wait for the nose to point "
+            "at the exit. Then open the steering and squeeze the throttle. The extra steering goes before the throttle, never with it. "
+            "If the wheel goes light, the front's had enough.", sure=False)
 
     # ---- is it turned before the throttle goes on?
     def share(x):
@@ -574,6 +618,15 @@ def explain(me: dict, ref: dict, ph: dict, m_per_bin: float, loss: float, often=
             "Traction control is likely cutting in there, but iRacing doesn't tell me that directly.",
             "Take the throttle in two steps. Get to about half, open the steering, then feed in the rest. If you go straight "
             "to full, traction control cuts the power and you accelerate slower.", sure=False)
+    low, high = me.get("gear"), ref.get("gear")
+    if low and high and low == high - 1 and ((sp or 0) >= SPIN or me.get("catch_on") or (full or 0) >= 10) \
+            and often(lambda m: m["gear"] is not None and m["gear"] < high):
+        g, now = GEARS.get(int(high)), GEARS.get(int(low))
+        if g and now:
+            add("out", 1.2, "lower_gear", f"TAKE IT IN {g.upper()} GEAR", f"take this one in {g} gear, not {now}", f"stay in {g} gear",
+                f"You go down to {now}, and {{ref}} stays in {g}.",
+                f"{g.capitalize()} gear sends less of a shove to the driven tyres, so they grip and you can get to full throttle sooner. "
+                "It'll feel a bit lazy at first. Look at the speed at the end of the straight, not how it sounds.")
     # Sooner on the power: still worked out when the car isn't turned, because it's a sign
     # of whatever came before. But then it's only ever part of that story, never a tip.
     late = pick is not None and pick - max(0, rel or 0) >= 8 and often(lambda m: m["pick"] is not None and m["pick"] > ref["pick"])
@@ -597,7 +650,7 @@ def explain(me: dict, ref: dict, ph: dict, m_per_bin: float, loss: float, often=
             and me["steer_pick"] / ref["steer_pick"] >= max(1.25, 1.1 * me["lock"] / max(0.01, ref["lock"])):
         add("out", 0.9, "unwind", "OPEN THE STEERING", "open the steering as you add throttle", "open the steering",
             "You've still got more steering on than {ref} when you go to the throttle.",
-            "Use all the road on the way out. Every bit of steering you take off gives the tyres room to take more throttle.")
+            "Think of a string from the steering wheel to the throttle. You can only push the pedal as far as the wheel lets it. Every bit of steering you take off gives the tyres room to take more throttle.")
 
     # ---- walk round the corner: whatever an earlier mistake explains belongs to that mistake
     linkable = bool(behind or behind_full or sliding_)                   # did the trouble really carry through to the exit?

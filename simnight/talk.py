@@ -185,10 +185,10 @@ WAIT = "Yeah, give me a second, I'm just having a look at that for you."
 
 TECHNIQUE = ("rival", "corners", "corner", "how", "why", "else", "slide", "abs", "tc", "rotation", "brake", "throttle")
 # which causes (see technique.explain) each question is about
-ABOUT = {"rotation": ("fast_hands", "push", "catch_entry", "catch_power", "abs_turn", "release_early", "lock", "release_late", "coast",
+ABOUT = {"rotation": ("fast_hands", "push", "turn_twice", "more_steer", "shift_late", "catch_entry", "catch_power", "abs_turn", "release_early", "lock", "release_late", "coast",
                       "power_early", "turned_late", "turn_early", "fast_in"),
          "brake": ("brake_twice", "brake_early", "brake_late", "soft_brake", "release_late", "release_early", "abs", "abs_turn", "fast_in", "vary"),
-         "throttle": ("power_early", "catch_power", "lift", "spin", "late_throttle", "slow_ramp", "unwind")}
+         "throttle": ("power_early", "more_steer", "catch_power", "lift", "lower_gear", "spin", "late_throttle", "slow_ramp", "unwind")}
 
 
 def technique_answer(kind: str, info: dict, learning: str) -> str:
