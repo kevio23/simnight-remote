@@ -5,7 +5,7 @@ import time
 
 from simnight.telemetry.demo import DemoSource
 from simnight_remote.app import Driver
-from simnight_remote.coaching import COACH_VARS, KEEP, Coaching
+from simnight_remote.coaching import COACH_VARS, KEEP, LATEST, Coaching
 
 
 class Voice:
@@ -62,11 +62,30 @@ def test_off_until_switched_on_then_coaches_from_your_own_laps(tmp_path, capsys)
         time.sleep(0.1)
     time.sleep(0.3)
     best = min(l["lap_time"] for l in c.laps.laps)
-    assert len(c.laps.laps) <= KEEP
+    assert len(c.laps.laps) <= KEEP + LATEST
     drv2, c2, _ = rig(tmp_path, seed=9)
     c2.press()
     drive(drv2, 2)
     assert drv2.ui_state()["coach"]["ready"] and c2.laps.laps[0]["lap_time"] == best
+    # and the first tips come from them, not from three new ones
+    assert len(c2.coach.recent) >= 3 and all(r["old"] for r in c2.coach.recent) and any(p["hist"] for p in c2.coach.plan)
+
+
+def test_first_time_at_a_track_she_says_what_she_needs(tmp_path):
+    drv, c, _ = rig(tmp_path)
+    drive(drv, 1)
+    c.press()
+    drive(drv, 1)
+    assert "three laps" in c.coach.voice.said[0] and "0 of 3" in drv.ui_state()["coach"]["status"]
+
+
+def test_what_worked_is_kept_out_of_the_settings_file(tmp_path):
+    drv, c, cfg = rig(tmp_path)
+    drive(drv, 1)
+    c.coach.act({"do": "detail", "level": "brief"})
+    assert "notebook" not in str(cfg) and (tmp_path / "notebook.json").exists()
+    _, c2, _ = rig(tmp_path)
+    assert c2.coach.book.detail == "brief"
 
 
 def test_nothing_about_the_coach_is_sent(tmp_path):

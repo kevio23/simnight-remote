@@ -16,7 +16,7 @@ import statistics
 import time
 from collections import deque
 
-from . import analysis, rivals, talk, technique
+from . import analysis, notebook, rivals, talk, technique
 try:
     from . import brain                       # open conversation. The friends' app is built without it
 except ImportError:
@@ -55,8 +55,9 @@ ASKED = {"fuel": "Fuel?", "add": "How much fuel to add?", "pit": "When do I stop
          "incidents": "Incidents?", "quiet": "No more talking", "talk": "Talk to me again", "repeat": "Say again?",
          "check": "Radio check", "how": "How do I do that?", "why": "Why?", "abs": "ABS?", "tc": "Traction control?",
          "rotation": "More rotation?", "slide": "Understeer or oversteer?", "brake": "My braking?", "throttle": "My throttle?", "else": "What else?",
-         "corner": "That corner?", "rival": "How are they faster?", "thanks": "Thanks", "open": "Open question", "": "Nothing heard"}
-CHATTING = 90                 # seconds after an AI answer in which "why?" means that answer
+         "corner": "That corner?", "rival": "How are they faster?", "thanks": "Thanks", "open": "Open question", "": "Nothing heard",
+         "means": "What does that mean?", "told": "A word with the engineer"}
+HOLD_S = 12                   # after an answer, seconds before the next tip, so you can talk back
 
 
 def _med(vals):
@@ -79,7 +80,7 @@ def habit(rows: list[dict]) -> float | None:
 
 
 def make_cue(rows: list[dict], did: list[dict], ref_did: dict, parts: list[dict], m_per_bin: float,
-             who: str = "your best", off: str | None = None, skip=(), linked: bool = False) -> dict | None:
+             who: str = "your best", off: str | None = None, skip=(), linked: bool = False, keep: str | None = None) -> dict | None:
     """The tip for one corner: the main cause of the time lost there, and what
     to do about it. `did` and `ref_did` come from technique.measure, `parts`
     from technique.phases, for the same laps as `rows`."""
@@ -94,6 +95,8 @@ def make_cue(rows: list[dict], did: list[dict], ref_did: dict, parts: list[dict]
                                off=off, skip=skip, linked=linked)
     if not causes:
         return None
+    if off is None:                           # one change at a time: stay with the last tip while it still holds
+        causes.sort(key=lambda c: c["key"] != keep)
     for c in causes:
         c["why"] = talk.cap(c["why"].replace("{ref}", who))
     brake = _med([r["brake_m"] for r in rows])
@@ -101,9 +104,14 @@ def make_cue(rows: list[dict], did: list[dict], ref_did: dict, parts: list[dict]
             "brake_m": None if brake is None else round(brake)}
 
 
-def tip_lines(cue: dict) -> list[str]:
-    """What's said before the corner: in full, and a quicker version."""
-    return [talk.spoken(f"Next corner, {cue[k]}.") for k in ("say", "short")]
+def tip_lines(cue: dict, detail: str = "normal", early: bool = False) -> list[str]:
+    """What's said before the corner, best first: in full, then a quicker version.
+    early: said one corner ahead, because there's no time in between."""
+    lead = "Corner after next" if early else "Next corner"
+    say, short = (talk.spoken(f"{lead}, {cue[k]}.") for k in ("say", "short"))
+    if detail == "brief":
+        return [short]
+    return [say, short] if detail != "full" or not cue.get("how") else [f"{say} {talk.spoken(cue['how'])}", say, short]
 
 
 class Engineer:
@@ -310,18 +318,20 @@ class Coach:
             voice = Voice()
             if speech.available():
                 pack = speech.pack_dir()
-                listener = speech.Listener(pack)
-                voice.use(speech.Speaker(pack, self.opts["radio"], ears=listener))
+                small, big = speech.Listener(pack), speech.ears_dir()
+                listener = speech.Listener(pack, ears=big) if big else small
+                voice.use(speech.Speaker(pack, self.opts["radio"], ears=small))
         self.listener = listener              # None: no voice pack, so it can't hear you
         self.chat = chat or brain.Chat(DATA_DIR / "ai-chat")     # not running until it's wanted
         self.chat_was = self.chat.status
         self.asking = None                    # (what to say if no answer comes, when to say "one moment")
-        self.chatted = -1e9                   # when the last AI answer was given
         self.quiet = False                    # "no more talking": only the box call gets through
         self.reply = None                     # (text, give up at) an answer waiting to be said
         self.replying_until = 0.0
         self.last_said = None
-        self.unsure = 0
+        self.hold_until = 0.0                 # no tips before this: you're in a conversation
+        self.talked = deque(maxlen=10)        # what she heard and said back, for the Host page on this PC
+        self._book = None
         self.voice = voice
         voice.volume = self.opts["volume"]
         self.engineer = Engineer()
@@ -336,15 +346,20 @@ class Coach:
         self.pending = self.said_plan = self.said_tyres = None
         self.spoken.clear()
         self.told.clear()
-        self.quiet, self.reply, self.unsure, self.asking = False, None, 0, None
+        self.quiet, self.reply, self.asking, self.hold_until = False, None, None, 0.0
         self._chat_switch()
         if self.on:
             self.voice.prepare(self._usual_lines())
+            if hasattr(self.listener, "warm"):
+                self.listener.warm()
+            self._seed()
             self.refresh()
-            self._say(self.HELLO)
+            self._say(self._hello())
         else:
             if self.listener:
                 self.listener.release()
+                if hasattr(self.listener, "unload"):
+                    self.listener.unload()
             self.voice.stop()
             self.voice.rest()
         self.core.push_state()
@@ -385,21 +400,21 @@ class Coach:
 
     def state(self) -> dict:
         return {"on": self.on, "voice_ok": self.voice.available, "natural": getattr(self.voice, "speaker", None) is not None,
-                "can_talk": self.listener is not None, "quiet": self.quiet,
+                "can_talk": self.listener is not None, "ears": bool(getattr(self.listener, "ears", None)), "quiet": self.quiet,
                 "chat": self.chat.state(),
                 "talk_button": (self.core.cfg.get("wheel") or {}).get("talk_button"), **self.opts}
 
     @classmethod
     def _usual_lines(cls) -> list[str]:
-        return [cls.HELLO, "Yeah that was better through there.", talk.QUIET, talk.TALK, talk.UNSURE[0], talk.UNSURE[1], talk.WAIT]
+        return [cls.HELLO, "Yeah that was better through there.", talk.QUIET, talk.TALK, talk.NOTHING, talk.ALONE, talk.LOST, talk.WAIT]
 
     def _get_ready(self) -> None:
         """Have the next lap's tips made, and the answers to "how?" and "why?"."""
         if not self.on or getattr(self.voice, "speaker", None) is None:
             return                            # Windows' own voice needs no time to prepare
         work = sorted((p for p in self.plan if p["cue"]), key=lambda p: p["rank"])
-        work = work[:None if self.opts["voice"] == "all" else 3]
-        lines = [x for p in work for x in tip_lines(p["cue"])]
+        work = [p for p in work if self._wanted(p)]
+        lines = [x for p in work for x in tip_lines(p["cue"], self.book.detail, self._tight(p))]
         lines += [talk.spoken(p["cue"][k]) for p in work[:3] for k in ("how", "why")]
         self.voice.prepare(lines + self._usual_lines())
 
@@ -444,30 +459,34 @@ class Coach:
             elif self._say(text):
                 self.reply = None
                 self.replying_until = now + self.voice.seconds(text) + 2.0
+                self.hold_until = now + self.voice.seconds(text) + HOLD_S
 
     def answer(self, said: str) -> str:
         kind = talk.understand(said)
-        if kind:
-            self.unsure = 0
         if kind == "quiet":
             self.quiet, self.pending, text = True, None, talk.QUIET
         elif kind == "talk":
             self.quiet, text = False, talk.TALK
         elif kind == "repeat":
-            text = self.last_said or talk.UNSURE[0]
-        elif kind is None and self.chat.ready:
-            return self._ask_ai(said, None)
-        elif not kind:
-            text = talk.UNSURE[min(self.unsure, 1)]
-            self.unsure += 1
+            text = self.last_said or talk.NOTHING
+        elif kind == "":
+            text = talk.NOTHING
+        elif self.chat.ready and kind in (None, "told"):
+            return self._ask_ai(said, None, kind or "open")
+        elif kind is None:
+            text = talk.NOT_READY if self.opts["ai"] else talk.ALONE
+        elif kind == "told":
+            text = self._told(said)
         else:
-            snap = self.core.snap or {}
-            info = {**self.info(), "ref_s": self.ref_time if self.ref else None, "ref_who": self.ref_label}
+            snap, was = self.core.snap or {}, self.topic
+            info = {**self.info(), **self._where(), "ref_s": self.ref_time if self.ref else None, "ref_who": self.ref_label}
             info.update(said=said, topic=self.topic, tc=snap.get("dcTractionControl"))
             text = talk.answer(kind, info, snap.get("LapLastLapTime"), snap.get("PlayerCarMyIncidentCount"))
-            self.topic = info["topic"]
-            if self.chat.ready and talk.is_open(said, kind, time.monotonic() - self.chatted < CHATTING):
+            if self.chat.ready and talk.is_open(said, kind):
+                self.topic = was              # the built-in guess at the corner isn't what gets said
                 return self._ask_ai(said, text, kind)
+            self.topic = info["topic"]
+        self.talked.append({"you": said, "her": text})
         # what was asked, not the words themselves: screens on the home network see this
         self.heard.append({"you": ASKED.get(kind or "", "Not understood")})
         self.reply = (text, time.monotonic() + 8)
@@ -476,7 +495,7 @@ class Coach:
 
     def _ask_ai(self, said: str, builtin: str | None, kind: str = "open") -> str:
         """Hand an open question to Claude. The built-in answer waits in case nothing comes back."""
-        info = {**self.info(), "ref_who": self.ref_label, "topic": self.topic}
+        info = {**self.info(), **self._where(), "ref_who": self.ref_label, "topic": self.topic}
         s, snap = self.core.session or {}, self.core.snap or {}
         speed, last = snap.get("Speed"), snap.get("LapLastLapTime") or 0
         where = {"track": s.get("track_name"), "car": s.get("car_name"),
@@ -486,33 +505,272 @@ class Coach:
                  "last lap": f"{last:.2f} s" if last > 0 else None,
                  "lap being compared with": f"{self.ref_time:.2f} s" if self.ref else None,
                  "traction control setting": snap.get("dcTractionControl")}
-        self.chat.ask(said, brain.numbers(info, where, self.last_said, builtin))
-        self.asking = (builtin or talk.UNSURE[min(self.unsure, 1)], time.monotonic() + 2.5)
+        self.chat.ask(said, brain.numbers(info, where, self.last_said, builtin if kind != "told" else None, self._book_lines()))
+        self.asking = (said, kind, builtin or talk.LOST, time.monotonic() + 2.5)
         self.heard.append({"you": ASKED.get(kind, ASKED["open"])})
         self.core.push_state()
         return ""
 
     def _chat_answer(self, now: float) -> None:
         got = self.chat.result()
-        builtin, wait_at = self.asking
+        said, kind, builtin, wait_at = self.asking
         if got is None:
             if now > wait_at and self.voice.ready(talk.WAIT) and self._say(talk.WAIT, keep=False):
-                self.asking = (builtin, float("inf"))
+                self.asking = (said, kind, builtin, float("inf"))
                 self.replying_until = now + self.voice.seconds(talk.WAIT) + 1.0
             return
         self.asking = None
-        if got[0]:
-            self.chatted, self.unsure = now, 0
-        self.reply = (talk.spoken(got[0]) if got[0] else builtin, now + 8)
+        text = got[0]
+        if text:
+            for a in got[1]:
+                self.act(a)
+        else:
+            text = self._told(said) if kind == "told" else f"{talk.PARTLY} {builtin}" if kind in talk.TECHNIQUE else builtin
+        self.talked.append({"you": said, "her": text})
+        self.reply = (talk.spoken(text), now + 8)
         self.core.push_state()
+
+    # --------------------------------------------- what she remembers, and changes
+    @property
+    def book(self) -> notebook.Notebook:
+        did = self.core.current_driver_id
+        if self._book is None or self._book.driver_id != did:
+            self._book = notebook.Notebook(self.core.db, did)
+        return self._book
+
+    def _place(self, make: bool = False) -> dict:
+        """What's remembered about this car at this track."""
+        s = self.core.session or {}
+        return self.book.place(s.get("car_id"), s.get("track_id"), s.get("car_name") or "", s.get("track_name") or "", make)
+
+    def _corner_at(self, pct: float | None) -> int | None:
+        return None if pct is None else next((i for i, c in enumerate(self.corners) if notebook.inside(pct, c)), None)
+
+    def _corner_n(self, n) -> int | None:
+        """A corner number as she counts them -> its place in the list."""
+        try:
+            return next((i for i, c in enumerate(self.corners) if c["n"] == f"T{int(n)}"), None)
+        except (TypeError, ValueError):
+            return None
+
+    def _pct(self, i: int) -> float:
+        return self.corners[i]["apex"] / N
+
+    def _where(self) -> dict:
+        """The corners you mean by "that one" and "the next one"."""
+        just, live = self.last_corner, self.cue_live
+        if live and live["i"] < len(self.corners):
+            i = live["i"]
+            # past the apex of the one she was counting down to, that's the one you just drove
+            return {"next": int(self.corners[i]["n"][1:]),
+                    "just": int(self.corners[i - 1]["n"][1:]) if self.lap_n or i else just and int(just["n"][1:])}
+        return {"next": None, "just": int(just["n"][1:]) if just else None}
+
+    def _wanted(self, p: dict) -> bool:
+        """Should this corner's tip be spoken, given what the driver's asked for?"""
+        place = self._place()
+        focus = self._corner_at(place["focus"])
+        if focus is not None:
+            return p["i"] == focus
+        if any(self._corner_at(x) == p["i"] for x in place["skip"]):
+            return False
+        return self.opts["voice"] == "all" or p["rank"] <= 3
+
+    def act(self, a: dict) -> bool:
+        """One change to how she coaches, asked for by the driver. This is everything
+        open conversation can change: nothing outside the coach."""
+        do, book = a.get("do"), self.book
+        if do == "remember":
+            return isinstance(a.get("text"), str) and book.remember(a["text"])
+        if do == "forget":
+            return book.forget(a.get("id"))
+        if do == "detail":
+            ok = isinstance(a.get("level"), str) and book.set_detail(a["level"])
+            self._get_ready()
+            return ok
+        if do == "tips" and a.get("which") in ("top3", "all"):
+            self.set(voice=a["which"])
+            return True
+        if do in ("quiet", "talk"):
+            self.quiet = do == "quiet"
+            return True
+        if do == "ignore_lap":
+            if a.get("which") == "current":
+                self.spoiled.add(self.lap_n)
+            elif self.recent and not self.recent[-1].get("old"):
+                self.recent[-1].update(ok=False, off_at=None)
+                self.refresh()
+            return True
+        place = self._place(make=True)
+        if do == "focus" and "corner" in a and a["corner"] is None:
+            place["focus"] = None
+            book.save()
+            self._get_ready()
+            return True
+        i = self._corner_n(a.get("corner"))
+        if i is None:
+            return False
+        at = self._pct(i)
+        rest = [x for x in place["skip"] if self._corner_at(x) != i]
+        if do == "focus":
+            place["focus"], place["skip"] = at, rest
+        elif do == "skip":
+            place["skip"] = [*rest, at]
+            if self._corner_at(place["focus"]) == i:
+                place["focus"] = None
+        elif do == "unskip":
+            place["skip"] = rest
+        elif do == "drop_tip":
+            cue = next((p["cue"] for p in self.plan if p["i"] == i), None)
+            if not cue:
+                return False
+            self.trial.pop(i, None)
+            book.add_tip(place, at, cue, None, "no good")
+            book.save()
+            self.refresh()
+            return True
+        else:
+            return False
+        book.save()
+        self._get_ready()
+        return True
+
+    def _told(self, said: str) -> str:
+        """Something the driver told her, without Claude to follow it."""
+        do, detail = talk.told(said)
+        n = talk.which_corner(said, self._where())
+        if n is None and self.topic:
+            n = int(self.topic[0][1:])
+        if do == "remember":
+            self.act({"do": "remember", "text": detail})
+            return "Okay, I've made a note of that."
+        if do == "detail":
+            self.act({"do": "detail", "level": detail})
+            return "Okay, I'll keep it short from now on." if detail == "brief" else "Okay, I'll explain things a bit more from now on."
+        if do == "all":
+            self.act({"do": "focus", "corner": None})
+            return "Okay, back to looking at the whole lap."
+        if do == "mistake":
+            early = ((self.core.snap or {}).get("LapDistPct") or 0) < 0.25      # just over the line: they mean the one before
+            self.act({"do": "ignore_lap", "which": "last" if early or "last lap" in said.lower() else "current"})
+            return "No worries, I won't count that lap."
+        if do in ("skip", "focus"):
+            if n is None or not self.act({"do": do, "corner": n}):
+                return "Which corner do you mean? Give me the number on my map."
+            return f"Okay, no more tips for corner {talk.num(n)}." if do == "skip" \
+                else f"Okay, let's just work on corner {talk.num(n)}. I'll leave the rest alone."
+        if do == "worse":
+            if n is not None and self.act({"do": "drop_tip", "corner": n}):
+                return f"Okay, I'll drop that tip for corner {talk.num(n)} and look for something else."
+            return "Okay, thanks for telling me. I'll keep watching."
+        return "Good to hear. Keep doing that."
+
+    def _book_lines(self) -> list[str]:
+        """The notebook, as Claude gets it."""
+        book, place = self.book, self._place()
+        num = lambda pct: (lambda i: None if i is None else self.corners[i]["n"][1:])(self._corner_at(pct))
+        out = [f"note {n['id']}: {n['text']}" for n in book.notes[-25:]]
+        out.append(f"detail: {book.detail}. Tips on: {'the three worst corners' if self.opts['voice'] == 'top3' else self.opts['voice']}"
+                   + (". You're in quiet mode, as they asked" if self.quiet else ""))
+        if num(place["focus"]):
+            out.append(f"only giving tips on corner {num(place['focus'])}, as they asked")
+        skip = [x for x in map(num, place["skip"]) if x]
+        if skip:
+            out.append(f"no tips on corner {', '.join(skip)}, as they asked")
+        for t in place["tips"][-8:]:
+            if num(t["pct"]):
+                how = {"worked": f"worked, {t['gain'] or 0:.2f} s quicker there", "worse": f"made it {abs(t['gain'] or 0):.2f} s slower, so you dropped it",
+                       "no good": "they said it doesn't suit them"}[t["verdict"]]
+                out.append(f"tried in corner {num(t['pct'])}: {t['tip']}. Result: {how}")
+        return out + [f"pattern: {p}" for p in book.patterns()]
+
+    def _hello(self) -> str:
+        """Pick up where you left off, if you've been here before."""
+        place = self._place()
+        i = self._corner_at(place["focus"])
+        if i is not None:
+            return f"Okay, radio check. We're still working on corner {talk.num(self.corners[i]['n'][1:])}, so let's pick up from there."
+        good = [t for t in place["tips"] if t["verdict"] == "worked" and self._corner_at(t["pct"]) is not None]
+        if good and time.time() - good[-1]["at"] > 3600:
+            i = self._corner_at(good[-1]["pct"])
+            return f"Okay, radio check. Last time here you found time in corner {talk.num(self.corners[i]['n'][1:])}, so let's build on that."
+        if self.recent and self.recent[-1].get("old") and any(p["cue"] for p in self.plan):
+            return "Okay, radio check. I've been through your last laps here, so I'll have tips for you from the first lap."
+        if self.core.session and len(self.recent) < HABIT_LAPS:
+            return "Okay, radio check. Give me about three laps here, and then I'll start on your corners."
+        return self.HELLO
+
+    def status(self) -> str:
+        """Why there are, or aren't, corner tips right now."""
+        if not self.on:
+            return "The coach is off."
+        if self.quiet:
+            return "Quiet, because you asked. Say \"talk to me again\" to bring the tips back."
+        if self.opts["voice"] == "off":
+            return "Spoken corner tips are set to NONE."
+        cues = [p for p in self.plan if p["cue"]]
+        say = [p for p in cues if self._wanted(p)]
+        if say:
+            return f"Tips ready for {', '.join(p['n'] for p in say)}, from your last {len(self.recent)} laps."
+        if cues:
+            return "There are tips, but only for corners you've asked to leave out."
+        if len(self.recent) < HABIT_LAPS:
+            return f"Learning your corners: {len(self.recent)} of {HABIT_LAPS} full laps so far. Out laps, resets and pit laps don't count."
+        return "Nothing you do lap after lap is costing time at the moment."
+
+    def _seed(self) -> None:
+        """Start from this driver's last laps in this car at this track, so the first tip
+        doesn't wait for three new ones. New laps push them out."""
+        s, sc = self.core.session or {}, self.core.sim_combo()
+        if self.seeded or not sc or self.core.current_driver_id is None:
+            return
+        self.seeded = True
+        if self.recent:
+            return
+        month = time.time() - 30 * 86400
+        laps = [l for l in self.core.db.combo_laps(sc["class_key"], sc["track_id"])
+                if l["driver_id"] == self.core.current_driver_id and l["car_id"] == s.get("car_id") and l["has_trace"]
+                and l["ts"] > month and not l["off_tracks"]]
+        for k, l in enumerate(sorted(laps, key=lambda l: -l["ts"])[:self.recent.maxlen][::-1]):
+            tr = self.core._trace_once(l["id"])
+            if tr:
+                self.recent.append({"trace": tr, "time": l["lap_time"], "ok": True, "extra": None, "n": k - 100, "spin": None,
+                                    "off_at": [], "old": True})
+        if self.recent:
+            self.refresh()
+
+    def notebook(self) -> dict:
+        """For the Host page on this PC only."""
+        b = self.book
+        return {"driver": (self.core.db.driver(b.driver_id) or {}).get("name"), "notes": b.notes[::-1], "detail": b.detail,
+                "status": self.status(), "places": [{"car": p["car"], "track": p["track"], "tips": len(p["tips"]), "worked": sum(t["verdict"] == "worked" for t in p["tips"])}
+                           for p in sorted(b.places.values(), key=lambda p: -p["at"]) if p["tips"]][:8],
+                "patterns": b.patterns(), "talked": list(self.talked)[::-1]}
+
+    def forget(self, note_id=None) -> None:
+        if note_id is None:
+            self.book.clear()
+            self.talked.clear()
+            self.chat.forget()
+            self.refresh()
+        else:
+            self.book.forget(note_id)
 
     # ------------------------------------------------------- lap data
     def reset(self) -> None:
         """New driver, car or track: forget the last driver's habits."""
+        if self._book is not None and self._book.driver_id != self.core.current_driver_id:
+            self.chat.forget()                # a new person: none of the last one's conversation
+            self.talked.clear()
+            self._book = None
+        self.spoiled = set()                  # laps the driver said not to count
+        self.judged = set()                   # (corner, tip) whose result is already in the notebook
         self.recent = deque(maxlen=5)
         self.ref = None
         self.ref_label = None
+        self.seeded = False                   # the last session's laps have been looked up
         self.corners = []
+        self.was_plan = []                    # the plan before this one
         self.plan = []                        # one entry per corner, with its cue
         self.last_corner = None
         self.rival = None                     # you against the quickest car in the session
@@ -522,6 +780,7 @@ class Coach:
         self.was_off = False                  # as of the last reading
         self.trial = {}                       # corner -> (tip, lap it was first given, seconds you took before it)
         self.dropped = {}                     # corner -> tips that made you slower there
+        self.tip_words = {}                   # tip -> how it was last said
         self.told = {}                        # corner -> (tip, times said in a row, lap)
         self.topic = None                     # the corner being talked about, for "how?" and "why?"
         self.pending = None                   # (text, expires at) waiting for a quiet moment
@@ -538,7 +797,11 @@ class Coach:
 
     def on_lap(self, lap: dict) -> None:
         tr, ex = lap["trace"], lap.get("extra")
-        self.recent.append({"trace": tr, "time": lap["lap_time"], "ok": not lap["off_tracks"], "extra": ex, "n": self.lap_n - 1,
+        n = self.lap_n - 1
+        off_at = [at for when, at, _ in self.offs if when == n]
+        self.recent.append({"trace": tr, "time": lap["lap_time"],
+                            # where it went off, if that's known: the other corners still count
+                            "off_at": None if n in self.spoiled or lap["off_tracks"] and not off_at else off_at, "ok": not lap["off_tracks"] and self.lap_n - 1 not in self.spoiled, "extra": ex, "n": self.lap_n - 1,
                             "spin": technique.wheelspin(tr, ex and ex["rpm"])})
         self.refresh()
         apex = None
@@ -550,7 +813,7 @@ class Coach:
     def _pick_ref(self) -> tuple[dict | None, str | None, float | None]:
         core, sc = self.core, self.core.sim_combo()
         did = core.current_driver_id
-        ok = [r for r in self.recent if r["ok"]]
+        ok = [r for r in self._laps() if r["ok"]]
         # In a race, your record was set on fresher tyres and less fuel. Chasing it
         # would give bad tips, so compare with your best of the last few laps.
         lately = self._lately()
@@ -571,7 +834,27 @@ class Coach:
         if ok:
             b = min(ok, key=lambda r: r["time"])
             return b["trace"], "your best of the last few laps", b["time"]
+        part = [r for r in self._laps() if r.get("off_at")]
+        if part:                              # never a clean lap yet: the best one will do, except where it went off
+            b = min(part, key=lambda r: r["time"])
+            return b["trace"], "your best of the last few laps", b["time"]
         return None, None, None
+
+    def _laps(self) -> list[dict]:
+        """The laps to judge habits from. In a race, only this race's."""
+        return [r for r in self.recent if not (r.get("old") and self._race())]
+
+    def _counts(self, r: dict, i: int) -> bool:
+        """Can this lap be used for this corner? Going off spoils that corner and the
+        next one, not the whole lap."""
+        if r["ok"]:
+            return True
+        at = r.get("off_at")
+        return bool(at) and not any(c["start"] <= x < c["end"] for x in at for c in self.corners[max(0, i - 1):i + 1])
+
+    def _tight(self, p: dict) -> bool:
+        """Is there no time for this corner's tip after the corner before it?"""
+        return bool(p["cue"]) and p["room"] < self.voice.seconds(tip_lines(p["cue"], "brief")[0]) + 1.5
 
     def _lately(self) -> bool:
         return self._race() and self.opts["against"] == "fastest"
@@ -579,8 +862,9 @@ class Coach:
     def _passes(self) -> list[tuple]:
         """(trace, whose, extra) of laps that may hold the fastest way through a
         corner: this run's, plus the best recorded laps in this car and track."""
-        mine = [(r["trace"], "your quickest run", r) for r in self.recent if r["ok"]]
-        if self._lately() or self.opts["against"] != "fastest":
+        mine = [(r["trace"], "your quickest run", r) for r in self._laps() if r["ok"]]
+        # chasing a place you already hold is the same as chasing the fastest way
+        if self._lately() or self.opts["against"] != "fastest" and not (self.ref_label or "").startswith("your best"):
             return mine if self._lately() else []
         sc = self.core.sim_combo()
         if not sc:
@@ -639,15 +923,38 @@ class Coach:
         return here[-1] if len(here) > 1 or tried else "once"
 
     def _did_it_help(self, i: int, c: dict, laps: list[dict]) -> float | None:
-        """Drop a "go quicker" tip if the laps since it was given are slower there.
+        """Did the laps since a tip was given get quicker there? Either way it goes in the
+        notebook, and a "go quicker" tip that made you slower is dropped.
         Returns the seconds you usually take through the corner."""
         took = [(r["n"], r["trace"]["t"][c["end"]] - r["trace"]["t"][c["start"]]) for r in laps]
         key, when, before = self.trial.get(i, (None, 0, None))
         since = [s for n, s in took if n >= when]
-        if key in technique.BRAVER and before and len(since) >= 2 and _med(since) > before + 0.05:
+        gain = before - _med(since) if before and len(since) >= 2 else None
+        if gain is not None and gain < -0.05 and key in technique.BRAVER:
             self.dropped.setdefault(i, set()).add(key)
             del self.trial[i]
+            self._note_result(i, key, gain, "worse")
+        elif gain is not None and gain >= 0.08 and len(since) >= HABIT_LAPS and (i, key) not in self.judged:
+            self._note_result(i, key, gain, "worked")
         return _med([s for _, s in took])
+
+    def _note_result(self, i: int, key: str, gain: float, verdict: str) -> None:
+        """Write down how a tip went, and tell the driver once."""
+        self.judged.add((i, key))
+        place = self._place(make=True)
+        self.book.add_tip(place, self._pct(i), {"key": key, "short": self.tip_words.get(key, key.replace("_", " "))}, gain, verdict)
+        self.book.save()
+        n = talk.num(self.corners[i]["n"][1:])
+        if self.on and not self.quiet and self.opts["voice"] != "off" and self.core.snap:
+            text = f"That's working. You're about {talk.many(max(1, round(gain * 10)), 'tenth')} quicker through corner {n} since we started on it, so keep that." \
+                if verdict == "worked" else f"That last tip hasn't helped in corner {n}, so I've dropped it. Tell me what the car's doing there if you can."
+            self.pending = (text, self.core.snap["SessionTime"] + 45)
+
+    def _not_again(self, i: int) -> set:
+        """Tips the notebook says don't suit this driver in this corner."""
+        month = time.time() - 30 * 86400
+        return {t["key"] for t in self._place()["tips"]
+                if t["verdict"] != "worked" and t["at"] > month and self._corner_at(t["pct"]) == i}
 
     def _fastest_through(self, c: dict, passes: list[tuple], end: int | None = None) -> tuple:
         """The quickest pass through one corner (or two that run together, up to
@@ -670,15 +977,18 @@ class Coach:
             return
         before, self.corners = len(self.corners), analysis.find_corners(self.ref)
         if before != len(self.corners):
-            self.trial, self.dropped = {}, {}         # the corners are numbered differently now
+            self.trial, self.dropped, self.judged = {}, {}, set()         # the corners are numbered differently now
         length = (self.core.session or {}).get("track_len_m") or 0
-        best = min((r["time"] for r in self.recent), default=0)
-        laps = [r for r in self.recent if r["ok"] and r["time"] <= best * 1.07 and r["trace"] is not self.ref]
+        best = min((r["time"] for r in self._laps()), default=0)
+        everything = [r for r in self._laps() if r["trace"] is not self.ref and (r["time"] <= best * 1.07 or r.get("off_at"))]
+        spoilt_ref = next((r for r in self._laps() if r["trace"] is self.ref and not r["ok"]), None)
+        was = {p["i"]: p["cue"]["key"] for p in self.was_plan if p["cue"]}
         passes = self._passes()
         field = getattr(self.core.source, "field", None)
-        self.rival = self.rivals.compare(field, [r["trace"] for r in laps], self.corners, length) if self.on else None
+        self.rival = self.rivals.compare(field, [r["trace"] for r in everything if r["ok"]], self.corners, length) if self.on else None
         for i, c in enumerate(self.corners):
             linked = self._leads_into(i)
+            laps = [r for r in everything if self._counts(r, i)]
             both = self.corners[i + 1]["end"] if linked else c["end"]
             ref, label, own = self._fastest_through(c, passes, both)
             brake = analysis._brake_start(ref, c["apex"], c["start"])
@@ -693,8 +1003,11 @@ class Coach:
             did = [technique.measure(r["trace"], marked, r["extra"], r["spin"]) for r in laps]
             parts = [technique.phases(r["trace"], ref, c, ref_did) for r in laps]
             usual = technique.summary(did)
-            took, off, skip = self._did_it_help(i, c, laps), self._offs_at(i, c), self.dropped.get(i, ())
-            cue = make_cue(mine, did, ref_did, parts, length / N, label, off, skip, linked)
+            took, off, skip = self._did_it_help(i, c, laps), self._offs_at(i, c), {*self.dropped.get(i, ()), *self._not_again(i)}
+            cue = make_cue(mine, did, ref_did, parts, length / N, label, off, skip, linked,
+                           was.get(i) if self.told.get(i, (None,))[0] == was.get(i) else None)
+            if cue and spoilt_ref and not self._counts(spoilt_ref, i):
+                cue = None
             if cue and linked and off in (None, "once"):
                 pair = [(r["trace"]["t"][both] - r["trace"]["t"][c["start"]]) - (ref["t"][both] - ref["t"][c["start"]]) for r in laps]
                 if _med(pair) <= SLOW:
@@ -703,7 +1016,10 @@ class Coach:
                 cue = technique.off_cue(off)
             if cue is None and off is None and "rival" not in skip and self.rival and len(laps) >= HABIT_LAPS:
                 cue = rivals.cue(self.rival["corners"][i], usual, length / N)
+            t, back = self.ref["t"], self.corners[i - 1]["apex"]
             self.plan.append({"n": c["n"], "i": i, "act": brake, "no_brake": no_brake,
+                              # seconds between the corner before and this one's braking point
+                              "room": round(t[brake] - t[back] + (0 if i else t[N]), 1),
                               "map_idx": c["apex"] // 2,
                               "cue": cue, "ref": ref, "ref_who": label, "took": took, "linked": linked,
                               "did": {k: usual.get(k) for k in DID},
@@ -712,6 +1028,7 @@ class Coach:
         worst = sorted((p for p in self.plan if p["cue"]), key=lambda p: -p["cue"]["loss"])
         for k, p in enumerate(worst):
             p["rank"] = k + 1
+        self.was_plan = self.plan
         self._get_ready()
 
     # ----------------------------------------------------------- ticks
@@ -722,6 +1039,7 @@ class Coach:
 
     def tick(self) -> None:
         self._radio()
+        self._seed()
         snap = self.core.snap
         self.engineer.feed(snap, self._race())
         if self.on and snap:
@@ -755,6 +1073,10 @@ class Coach:
                 or self.beside_until > snap["SessionTime"] or bool(snap.get("OnPitRoad"))
                 or snap.get("PlayerTrackSurface") == 0)
 
+    def _talking(self) -> bool:
+        """You've just been talking with her: leave room for you to answer."""
+        return time.monotonic() < self.hold_until
+
     def _next_corner(self, snap: dict, pct: float) -> None:
         if not self.plan:
             return
@@ -770,38 +1092,49 @@ class Coach:
         prev_act = self.plan[p["i"] - 1]["act"] - (N if p["i"] == 0 and not wrap else 0)
         self.cue_live = {"i": p["i"], "dist": round(dist), "secs": round(secs, 1),
                          "gap_m": round((p["act"] + (N if wrap else 0) - prev_act) / N * length)}
-        cue = p["cue"]
-        if not cue or self.quiet or self.opts["voice"] == "off" or (self.opts["voice"] == "top3" and p["rank"] > 3):
+        if self.quiet or self.opts["voice"] == "off" or self._talking():
             return
         # Say it once the previous corner's apex is behind you, early enough to
         # finish talking before the braking point. Otherwise only the screen shows it.
+        before = self.corners[p["i"] - 1]["apex"] if len(self.corners) > 1 else None
+        if before is not None and not (pos > before or (p["i"] == 0 and not wrap)):
+            return
+        lap = self.lap_n + (1 if wrap else 0)
+        if self._tip(snap, p, lap, secs) or len(self.plan) < 2:
+            return
+        # The one after may follow too closely to have its own moment, so it gets this one
+        k = (p["i"] + 1) % len(self.plan)
+        if self._tight(self.plan[k]):
+            self._tip(snap, self.plan[k], lap + (k == 0), secs, early=True)
+
+    def _tip(self, snap: dict, p: dict, lap: int, secs: float, early: bool = False) -> bool:
+        """Say this corner's tip if it's due and it fits. True if the moment is this corner's."""
+        cue = p["cue"]
+        if not cue or not self._wanted(p) or self._tight(p) != early:
+            return False
         # If there isn't time for all of it, the short version.
-        for text in tip_lines(cue):
+        for text in tip_lines(cue, self.book.detail, early):
             if self.voice.ready(text) and self.voice.seconds(text) + 0.8 <= secs:
                 break
         else:
-            return
-        need = self.voice.seconds(text)
-        before = self.corners[p["i"] - 1]["apex"] if len(self.corners) > 1 else None
-        if before is not None:
-            past = pos > before or (p["i"] == 0 and not wrap)
-            if not past:
-                return
-        key = (self.lap_n + (1 if wrap else 0), p["i"])      # once per corner per lap
+            return False
+        key = (lap, p["i"])                                  # once per corner per lap
         if key in self.spoken:
-            return
+            return True
         # The same words every lap turn into noise, so after two laps a tip is only
         # repeated every third lap. And never flip from "later" to "earlier" at once.
         old, times, when = self.told.get(p["i"], (None, 0, -9))
-        same, since = old == cue["key"], key[0] - when
+        same, since = old == cue["key"], lap - when
         if since < 3 and (times >= 2 if same else {old, cue["key"]} == {"brake_early", "brake_late"}):
-            return
-        if secs <= need + 3.0 and not self._quiet(snap) and self._say(text):
+            return False
+        if secs <= self.voice.seconds(text) + 3.0 and not self._quiet(snap) and self._say(text):
             self.spoken.add(key)
             self.topic = (p["n"], cue["key"])
-            self.told[p["i"]] = (cue["key"], times + 1 if same else 1, key[0])
+            self.tip_words[cue["key"]] = cue["short"]
+            self.told[p["i"]] = (cue["key"], times + 1 if same else 1, lap)
             if self.trial.get(p["i"], (None,))[0] != cue["key"]:
-                self.trial[p["i"]] = (cue["key"], key[0], p.get("took"))
+                self.trial[p["i"]] = (cue["key"], lap, p.get("took"))
+        return True
 
     def _finished_corner(self, prev: float, pct: float) -> None:
         for p in self.plan:
@@ -840,6 +1173,8 @@ class Coach:
         if not self.pending:
             return
         text, until = self.pending
+        if self._talking() and "box" not in text:
+            return                            # it waits, or runs out
         if t > until or until - t > 61:
             self.pending = None
             return
@@ -918,7 +1253,7 @@ class Coach:
         avg = e.lap_seconds()
         return {"type": "coachinfo", "race": self._race(), "ref": self.ref_label,
                 "ref_time": analysis.fmt_lap(self.ref_time) if self.ref else None,
-                "laps": len(self.recent), "rival": self.rival,
+                "laps": len(self._laps()), "rival": self.rival,
                 "corners": [{k: v for k, v in p.items() if k != "ref"} for p in self.plan], "last": self.last_corner,
                 "heard": list(self.heard), "quiet": self.quiet,
                 "listening": bool(self.listener and self.listener.listening),
